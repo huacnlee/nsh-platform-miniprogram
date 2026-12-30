@@ -5,7 +5,7 @@
 
 use std::{fs, path::Path};
 
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
 use serde_json::json;
 
 /// The runtime's files, by their path in the project.
@@ -13,14 +13,12 @@ const RUNTIME: &[(&str, &str)] = &[
     ("app.js", include_str!("../../runtime/app.js")),
     ("app.wxss", include_str!("../../runtime/app.wxss")),
     (
-        "nsh/nsh-mp.js",
-        include_str!("../../runtime/nsh/nsh-mp.js"),
+        "nsh/polyfills.js",
+        include_str!("../../runtime/nsh/polyfills.js"),
     ),
+    ("nsh/nsh-mp.js", include_str!("../../runtime/nsh/nsh-mp.js")),
     ("nsh/tree.js", include_str!("../../runtime/nsh/tree.js")),
-    (
-        "nsh/canvas.js",
-        include_str!("../../runtime/nsh/canvas.js"),
-    ),
+    ("nsh/canvas.js", include_str!("../../runtime/nsh/canvas.js")),
     (
         "pages/index/index.js",
         include_str!("../../runtime/pages/index/index.js"),
@@ -59,6 +57,9 @@ const RUNTIME: &[(&str, &str)] = &[
 /// their own with.
 const TOURIST_APPID: &str = "touristappid";
 
+/// Default WeChat Mini Program base library supporting `WXWebAssembly` `.wasm.br`.
+const DEFAULT_BASE_LIB: &str = "3.7.0";
+
 /// The size of a Mini Program's main package (WeChat's limit).
 const MAIN_PACKAGE_LIMIT: u64 = 2 * 1024 * 1024;
 
@@ -69,6 +70,10 @@ pub(crate) struct AppConfig {
     pub(crate) name: String,
     /// `"id"`, for the project's description.
     pub(crate) id: String,
+    /// Optional AppID configured under `miniprogram.appId`.
+    pub(crate) app_id: Option<String>,
+    /// Minimum WeChat base library (`miniprogram.minBaseLib`).
+    pub(crate) min_base_lib: String,
 }
 
 impl AppConfig {
@@ -82,11 +87,20 @@ impl AppConfig {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let mp = &json["miniprogram"];
         Ok(AppConfig {
             name: json["name"]
                 .as_str()
                 .map_or(dir_name.clone(), str::to_owned),
             id: json["id"].as_str().map_or(dir_name, str::to_owned),
+            app_id: mp["appId"]
+                .as_str()
+                .or_else(|| mp["appid"].as_str())
+                .map(str::to_owned),
+            min_base_lib: mp["minBaseLib"]
+                .as_str()
+                .unwrap_or(DEFAULT_BASE_LIB)
+                .to_owned(),
         })
     }
 }
@@ -98,6 +112,7 @@ pub(crate) fn write(
     module: &Path,
     assets: Option<&Path>,
     appid: Option<&str>,
+    allow_oversize: bool,
 ) -> anyhow::Result<()> {
     // A project written before keeps its AppID (DevTools writes the test
     // account's there when it imports one).
@@ -106,7 +121,10 @@ pub(crate) fn write(
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|p| p["appid"].as_str().map(str::to_owned))
         .filter(|id| id != TOURIST_APPID);
-    let appid = appid.map(str::to_owned).or(kept);
+    let appid = appid
+        .map(str::to_owned)
+        .or_else(|| config.app_id.clone())
+        .or(kept);
     for (path, text) in RUNTIME {
         let file = out.join(path);
         if let Some(dir) = file.parent() {
@@ -122,6 +140,7 @@ pub(crate) fn write(
             "navigationBarTextStyle": "black",
         },
         "sitemapLocation": "sitemap.json",
+        "lazyCodeLoading": "requiredComponents",
         "style": "v2",
     });
     fs::write(out.join("app.json"), pretty(&app_json))?;
@@ -134,6 +153,7 @@ pub(crate) fn write(
         "appid": appid.as_deref().unwrap_or(TOURIST_APPID),
         "projectname": config.name,
         "compileType": "miniprogram",
+        "libVersion": config.min_base_lib,
         // `urlCheck` off: an app's images and requests reach any host while
         // it is developed; a released Mini Program lists its domains.
         "setting": { "es6": false, "enhance": false, "minified": true, "urlCheck": false },
@@ -161,13 +181,39 @@ pub(crate) fn write(
         size as f64 / 1024.0 / 1024.0,
         wasm.len() as f64 / 1024.0 / 1024.0
     );
-    if size > MAIN_PACKAGE_LIMIT {
-        println!(
-            "  warning: WeChat limits a main package to 2 MB; uploading needs the module smaller \
-             (README: \"Package size\")"
+    let main_bytes = dir_size(out)?;
+    if main_bytes > MAIN_PACKAGE_LIMIT {
+        let msg = format!(
+            "main package is {:.2} MiB (WeChat limits a package to 2.00 MiB)",
+            main_bytes as f64 / 1024.0 / 1024.0
         );
+        if allow_oversize {
+            eprintln!("warning: {msg}");
+        } else {
+            bail!("{msg} (pass --allow-oversize for local DevTools debugging)");
+        }
     }
     Ok(())
+}
+
+fn dir_size(out: &Path) -> anyhow::Result<u64> {
+    let mut total = 0u64;
+    let mut stack = vec![out.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            // `project.config.json` is DevTools metadata, not uploaded in the package.
+            if path.strip_prefix(out)? == Path::new("project.config.json") {
+                continue;
+            }
+            total += fs::metadata(&path)?.len();
+        }
+    }
+    Ok(total)
 }
 
 /// The app's files (`asset:/…`, which images show from `/assets/…`), but
@@ -223,11 +269,13 @@ mod tests {
         let module = dir.join("app.wasm");
         fs::write(&module, b"\0asm\x01\0\0\0").unwrap();
         let out = dir.join("out");
-        write(&out, &config, &module, None, None).unwrap();
+        write(&out, &config, &module, None, None, false).unwrap();
         let app_json = fs::read_to_string(out.join("app.json")).unwrap();
         assert!(app_json.contains("\"navigationBarTitleText\": \"Counter\""));
+        assert!(app_json.contains("\"lazyCodeLoading\": \"requiredComponents\""));
         let project = fs::read_to_string(out.join("project.config.json")).unwrap();
         assert!(project.contains("\"appid\": \"touristappid\""));
+        assert!(project.contains("\"libVersion\": \"3.7.0\""));
         for (path, _) in RUNTIME {
             assert!(out.join(path).is_file(), "{path}");
         }

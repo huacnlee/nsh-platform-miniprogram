@@ -41,5 +41,11 @@ Component({
     onScroll(e) {
       this.send({ kind: 'scroll', id: this.data.node.id, x: e.detail.scrollLeft, y: e.detail.scrollTop })
     },
+    onVideoEnded() {
+      this.send({ kind: 'onEnd', id: this.data.node.id })
+    },
+    onVideoError() {
+      this.send({ kind: 'onError', id: this.data.node.id })
+    },
   },
 })

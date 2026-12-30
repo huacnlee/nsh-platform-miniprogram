@@ -5,9 +5,10 @@
 
 use std::{
     fs,
-    io::BufRead as _,
+    io::{BufRead as _, Read as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
 };
 
 use anyhow::{Context as _, bail};
@@ -155,6 +156,13 @@ pub(crate) fn build(dir: &Path, verbose: bool) -> anyhow::Result<PathBuf> {
         })
         .spawn()
         .context("running cargo")?;
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = err.read_to_string(&mut buf);
+            buf
+        })
+    });
     let mut module = None;
     for line in std::io::BufReader::new(child.stdout.take().context("cargo's output")?).lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(&line?) else {
@@ -172,9 +180,11 @@ pub(crate) fn build(dir: &Path, verbose: bool) -> anyhow::Result<PathBuf> {
                 .map(PathBuf::from);
         }
     }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let status = child.wait()?;
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
         bail!("the module did not build (rustup target add wasm32-unknown-unknown?)\n{stderr}");
     }
     module.context("cargo built no .wasm")

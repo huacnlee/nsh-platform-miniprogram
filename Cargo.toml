@@ -1,4 +1,4 @@
-# One crate, the platform nshm: `nsh add github:huacnlee/nsh-platform-miniprogram`
+# One crate, the platform nshm: `nsh add nsh-platform-miniprogram`
 # puts it in an app's `nsh.json`, and `nsh <command> --target miniprogram`
 # builds this crate's binary `nsh-platform-miniprogram` and runs it
 # (`nsh.json` here says `"platform": "miniprogram"`). Its library is the
@@ -7,7 +7,7 @@
 name = "nsh-platform-miniprogram"
 description = "A community-maintained NSH platform nshm: runs Native Shell apps in WeChat Mini Programs (`--target miniprogram`)."
 # A literal version: `nsh` reads it from here as the nshm's version.
-version = "0.1.0"
+version = "0.12.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/huacnlee/nsh-platform-miniprogram"
@@ -27,15 +27,16 @@ path = "src/lib.rs"
 name = "nsh-platform-miniprogram"
 path = "src/cli/main.rs"
 
-# NSH nightly: its crates from longbridge/nsh's main, which the nightly
-# `nsh` is built from. The platform follows NSH's protocol (mount items, the
-# text engine, events) as it changes there. A published crate takes them
-# from crates.io at `version` instead (Git sources aren't published).
 [dependencies]
-nsh-core = { version = "0.6", git = "https://github.com/longbridge/nsh", branch = "main" }
-nsh-engine = { version = "0.6", git = "https://github.com/longbridge/nsh", branch = "main", default-features = false }
+nsh-core = { version = "0.12", features = ["webview-no-downloads"] }
+nsh-engine = { version = "0.12", default-features = false }
 log = "0.4"
 serde_json = "1"
+
+# Strip unused font/url/image/fs/media-session tables on wasm32 so the
+# compressed module stays comfortably within WeChat's 2 MiB package limit.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+nsh-core = { version = "0.12", features = ["woff-gate", "url-host", "imagesize-gate", "fs-gate", "media-session-gate", "webview-no-downloads"] }
 
 # The binary's (the CLI's); the library, built for WebAssembly, needs none.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

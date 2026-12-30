@@ -16,6 +16,7 @@ pub(crate) const PROVIDED: &[(&str, &str)] = &[
     ("nsh_mp", "report_error"),
     ("nsh_mp", "measure_text"),
     ("nsh_mp", "log"),
+    ("nsh_mp", "parse_url"),
 ];
 
 fn leb(bytes: &[u8], at: &mut usize) -> anyhow::Result<u32> {
@@ -75,6 +76,11 @@ pub(crate) fn imports(module: &[u8]) -> anyhow::Result<Vec<(String, String)>> {
                     2 => limits(module, &mut at)?,
                     // A global: value type and mutability.
                     3 => at += 2,
+                    // A tag: attribute and type index.
+                    4 => {
+                        at += 1;
+                        leb(module, &mut at)?;
+                    }
                     _ => bail!("unknown import kind {kind}"),
                 }
             }

@@ -34,7 +34,7 @@ const USAGE: &str = "\
 nsh-platform-miniprogram: run Native Shell apps in WeChat Mini Programs
 
 Usage (through nsh, which finds this program on PATH):
-  nsh package [APP] --target miniprogram [--out DIR] [--appid ID]
+  nsh package [APP] --target miniprogram [--out DIR] [--appid ID] [--allow-oversize]
   nsh run [APP] --target miniprogram [--appid ID]
 
 Commands:
@@ -43,11 +43,12 @@ Commands:
   test      Not on this platform: `nsh test` runs the app's tests headless
 
 Options:
-  -o, --out DIR    Where `package` writes the project
-      --appid ID   The Mini Program's AppID (default: a tourist AppID)
-  -v, --verbose    Show cargo's output
-  -h, --help       Show this help
-  -V, --version    Show the version";
+  -o, --out DIR        Where `package` writes the project
+      --appid ID       The Mini Program's AppID (default: nsh.json or touristappid)
+      --allow-oversize Warn instead of failing when the package exceeds WeChat's 2 MiB limit
+  -v, --verbose        Show cargo's output
+  -h, --help           Show this help
+  -V, --version        Show the version";
 
 /// What a command was asked to do.
 #[derive(Debug, Default, PartialEq)]
@@ -56,6 +57,7 @@ struct Options {
     app: Option<PathBuf>,
     out: Option<PathBuf>,
     appid: Option<String>,
+    allow_oversize: bool,
     verbose: bool,
 }
 
@@ -70,6 +72,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> anyhow::Result<Options> {
             "-v" | "--verbose" => options.verbose = true,
             "-o" | "--out" => options.out = Some(value(&arg)?.into()),
             "--appid" => options.appid = Some(value(&arg)?),
+            "--allow-oversize" => options.allow_oversize = true,
             // `nsh package`'s release flag: packages are release builds here.
             "--release" => {}
             flag if flag.starts_with('-') => {
@@ -164,14 +167,19 @@ fn package(app: &Path, out: &Path, options: &Options) -> anyhow::Result<()> {
     if !status.success() {
         bail!("nsh build failed");
     }
-    let rust_app = app.join(".nsh/rust/rust-app");
-    if !rust_app.join("Cargo.toml").is_file() {
-        bail!(
+    let rust_app = [
+        app.join(".nsh/rust-describe/rust-app"),
+        app.join(".nsh/rust/rust-app"),
+    ]
+    .into_iter()
+    .find(|dir| dir.join("Cargo.toml").is_file())
+    .with_context(|| {
+        format!(
             "{} is not a Rust app: this platform runs apps whose root is a Rust component \
              (nsh.json \"rust\" and \"root\") so far; see the README's \"Status\"",
             app.display()
-        );
-    }
+        )
+    })?;
     let runner = app.join(".nsh/miniprogram/runner");
     runner::write(&runner, &rust_app)?;
     let module = runner::build(&runner, options.verbose)?;
@@ -183,6 +191,7 @@ fn package(app: &Path, out: &Path, options: &Options) -> anyhow::Result<()> {
         &module,
         assets.is_dir().then_some(assets.as_path()),
         options.appid.as_deref(),
+        options.allow_oversize,
     )
 }
 
@@ -224,7 +233,10 @@ mod tests {
 
     #[test]
     fn nsh_s_arguments() {
-        let options = parse(args("-v package examples/counter --out dist --appid wx123")).unwrap();
+        let options = parse(args(
+            "-v package examples/counter --out dist --appid wx123 --allow-oversize",
+        ))
+        .unwrap();
         assert_eq!(
             options,
             Options {
@@ -232,6 +244,7 @@ mod tests {
                 app: Some("examples/counter".into()),
                 out: Some("dist".into()),
                 appid: Some("wx123".into()),
+                allow_oversize: true,
                 verbose: true,
             }
         );

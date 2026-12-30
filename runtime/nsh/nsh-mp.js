@@ -10,39 +10,31 @@
 
 'use strict'
 
+const { utf8Decode, utf8Encode } = require('./polyfills.js')
 const { Tree, ROOT_ID, STATE_PRESSED, STATE_FOCUSED } = require('./tree.js')
 const canvases = require('./canvas.js')
 
 /** The module the runner builds, in the package (brotli-compressed). */
 const WASM_PATH = '/nsh/app.wasm.br'
 
-function utf8Decode(bytes) {
-  let out = ''
-  for (let i = 0; i < bytes.length; ) {
-    const b = bytes[i++]
-    let cp
-    if (b < 0x80) cp = b
-    else if (b < 0xe0) cp = ((b & 0x1f) << 6) | (bytes[i++] & 0x3f)
-    else if (b < 0xf0) cp = ((b & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f)
-    else
-      cp =
-        ((b & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f)
-    out += String.fromCodePoint(cp)
-  }
-  return out
+/** Computes safe-area insets `[top, right, bottom, left]` from `wx.getWindowInfo()`. */
+function safeAreaOf(info) {
+  if (!info || !info.safeArea) return [0, 0, 0, 0]
+  const sa = info.safeArea
+  const w = info.windowWidth || 0
+  const h = info.windowHeight || 0
+  return [
+    Math.max(0, sa.top || 0),
+    Math.max(0, w - (sa.right != null ? sa.right : w)),
+    Math.max(0, h - (sa.bottom != null ? sa.bottom : h)),
+    Math.max(0, sa.left || 0),
+  ]
 }
 
-function utf8Encode(text) {
-  const out = []
-  for (const ch of text) {
-    const cp = ch.codePointAt(0)
-    if (cp < 0x80) out.push(cp)
-    else if (cp < 0x800) out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f))
-    else if (cp < 0x10000) out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f))
-    else
-      out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f))
-  }
-  return Uint8Array.from(out)
+/** Normalizes WeChat language tags (e.g. `zh_CN`) to BCP 47 (`zh-CN`). */
+function normalizeLocale(lang) {
+  if (!lang || typeof lang !== 'string') return 'en-US'
+  return lang.replace(/_/g, '-')
 }
 
 /** The Mini Program's APIs this runtime uses. */
@@ -59,14 +51,16 @@ function wxHost() {
     },
     device() {
       const info = wx.getWindowInfo()
-      const theme = wx.getAppBaseInfo ? wx.getAppBaseInfo().theme : 'light'
+      const base = wx.getAppBaseInfo ? wx.getAppBaseInfo() : {}
       const device = wx.getDeviceInfo ? wx.getDeviceInfo() : {}
       return {
         width: info.windowWidth,
         height: info.windowHeight,
         pixelRatio: info.pixelRatio,
-        dark: theme === 'dark',
+        dark: base.theme === 'dark',
         os: osOf(device.platform, device.system),
+        safeArea: safeAreaOf(info),
+        locale: normalizeLocale(base.language),
       }
     },
     // Each returns a function that stops listening.
@@ -79,6 +73,12 @@ function wxHost() {
       if (!wx.onWindowResize) return () => {}
       wx.onWindowResize(f)
       return () => wx.offWindowResize && wx.offWindowResize(f)
+    },
+    onKeyboardHeightChange: (f) => {
+      if (!wx.onKeyboardHeightChange) return () => {}
+      const listener = (res) => f((res && res.height) || 0)
+      wx.onKeyboardHeightChange(listener)
+      return () => wx.offKeyboardHeightChange && wx.offKeyboardHeightChange(listener)
     },
     now: () => Date.now() - started,
     setTimeout: (f, ms) => setTimeout(f, ms),
@@ -112,6 +112,7 @@ function osOf(platform = '', system = '') {
 
 /** The code of an OS for the module (`ffi.rs`, `os_of`). */
 const OS_CODES = { ios: 0, android: 1, macos: 2, windows: 3, linux: 4 }
+const LIFECYCLE_CODES = { active: 0, inactive: 1, background: 2 }
 
 /** Seconds east of UTC of local time at `ms` (NSH's `local_offset`). */
 function localOffset(ms) {
@@ -233,6 +234,24 @@ function start(page, host = wxHost(), path = WASM_PATH) {
       report_error: (ptr, len) => host.error(read(ptr, len)),
       measure_text: (fp, fl, tp, tl) => host.measure(read(fp, fl), read(tp, tl)),
       log: (level, ptr, len) => host.log(level, read(ptr, len)),
+      parse_url(ip, il, bp, bl, outPtr, cap) {
+        let tag = 0
+        let text
+        try {
+          text = (bl ? new URL(read(ip, il), read(bp, bl)) : new URL(read(ip, il))).href
+        } catch (error) {
+          tag = 1
+          text = (error && typeof error.message === 'string' && error.message) || 'invalid URL'
+        }
+        const bytes = utf8Encode(text)
+        const total = bytes.length + 1
+        if (total <= cap) {
+          const out = new Uint8Array(exports.memory.buffer, outPtr >>> 0, cap >>> 0)
+          out[0] = tag
+          out.set(bytes, 1)
+        }
+        return total
+      },
     },
   }
   const withString = (text, f) => {
@@ -253,8 +272,32 @@ function start(page, host = wxHost(), path = WASM_PATH) {
     exports = (result.instance || result).exports
     exports.nsh_mp_init()
     if (!exports.nsh_mp_start(...device())) throw new Error('the app did not start')
-    const update = () => !stopped && exports.nsh_mp_device(...device())
-    const unlisten = [host.onThemeChange(update), host.onResize(update)]
+    const syncExtras = () => {
+      const d = host.device()
+      if (d.safeArea && exports.nsh_mp_safe_area) {
+        exports.nsh_mp_safe_area(d.safeArea[0], d.safeArea[1], d.safeArea[2], d.safeArea[3])
+      }
+      if (d.locale && exports.nsh_mp_locale) {
+        withString(d.locale, (p, l) => exports.nsh_mp_locale(p, l))
+      }
+    }
+    syncExtras()
+    const update = () => {
+      if (stopped) return
+      exports.nsh_mp_device(...device())
+      const d = host.device()
+      if (d.safeArea && exports.nsh_mp_safe_area) {
+        exports.nsh_mp_safe_area(d.safeArea[0], d.safeArea[1], d.safeArea[2], d.safeArea[3])
+      }
+    }
+    const updateKeyboard = (height) => {
+      if (!stopped && exports.nsh_mp_keyboard) exports.nsh_mp_keyboard(height || 0)
+    }
+    const unlisten = [
+      host.onThemeChange && host.onThemeChange(update),
+      host.onResize && host.onResize(update),
+      host.onKeyboardHeightChange && host.onKeyboardHeightChange(updateKeyboard),
+    ]
     const app = {
       tree,
       /** Applies operations as if a batch had sent them (tests). */
@@ -316,11 +359,29 @@ function start(page, host = wxHost(), path = WASM_PATH) {
         tree.scrolled(id, x, y)
         if (!stopped) exports.nsh_mp_scroll(id, x, y)
       },
+      safeArea(top, right, bottom, left) {
+        if (!stopped && exports.nsh_mp_safe_area) exports.nsh_mp_safe_area(top, right, bottom, left)
+      },
+      keyboard(height) {
+        if (!stopped && exports.nsh_mp_keyboard) exports.nsh_mp_keyboard(height)
+      },
+      lifecycle(state) {
+        if (!stopped && exports.nsh_mp_lifecycle) {
+          const code = typeof state === 'number' ? state : LIFECYCLE_CODES[state] ?? 0
+          exports.nsh_mp_lifecycle(code)
+        }
+      },
+      locale(tag) {
+        if (!stopped && exports.nsh_mp_locale) {
+          withString(normalizeLocale(tag), (p, l) => exports.nsh_mp_locale(p, l))
+        }
+      },
       stop() {
         stopped = true
         for (const off of unlisten) if (typeof off === 'function') off()
         if (pumpTimer != null) host.clearTimeout(pumpTimer)
         if (frameTimer != null) host.clearTimeout(frameTimer)
+        if (exports && exports.nsh_mp_stop) exports.nsh_mp_stop()
         if (current === app) current = null
       },
     }

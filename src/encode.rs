@@ -16,6 +16,7 @@
 //! | `sc` | id, horizontal | a scroll view's axis |
 //! | `ss` | id, width, height | a scroll view's content size |
 //! | `im` | id, src, mode | an image's source (`null`: none) and WeChat `mode` |
+//! | `vd` | id, video | a video's `{ src, poster, autoplay, loop, muted, volume, rate, controls, fit }` |
 //! | `cv` | id, ops | what a canvas draws ([`crate::canvas`]) |
 //! | `scr` | id, config | a screen's `{ title, header, preventBack }`: each screen pushed over a stack's first is a page of the Mini Program |
 //!
@@ -24,7 +25,10 @@
 
 use std::fmt::Write as _;
 
-use nsh_core::{BorderStyle, Color, EventKind, MountBatch, MountItem, ViewKind, ViewStyle};
+use nsh_core::{
+    BorderStyle, Color, EventKind, MountBatch, MountItem, NativeProps, ResizeMode, ViewKind,
+    ViewStyle,
+};
 use serde_json::{Value, json};
 
 use crate::text::Layout;
@@ -110,12 +114,33 @@ pub fn item(item: &MountItem) -> Option<Value> {
             ..
         } => {
             let mode = match resize_mode {
-                nsh_core::ResizeMode::Cover => "aspectFill",
-                nsh_core::ResizeMode::Contain | nsh_core::ResizeMode::ScaleDown => "aspectFit",
-                nsh_core::ResizeMode::Stretch => "scaleToFill",
-                nsh_core::ResizeMode::Center => "center",
+                ResizeMode::Cover => "aspectFill",
+                ResizeMode::Contain | ResizeMode::ScaleDown => "aspectFit",
+                ResizeMode::Stretch => "scaleToFill",
+                ResizeMode::Center => "center",
             };
             json!(["im", id, source.as_ref().map(|s| image_src(&s.uri)), mode])
+        }
+        MountItem::NativeProps {
+            id,
+            props: NativeProps::Video(video),
+        } => {
+            let fit = match video.resize_mode {
+                ResizeMode::Cover => "cover",
+                ResizeMode::Stretch => "fill",
+                _ => "contain",
+            };
+            json!(["vd", id, {
+                "src": video.source.as_deref().map(image_src),
+                "poster": video.poster.as_deref().map(image_src),
+                "autoplay": !video.paused,
+                "loop": video.repeat,
+                "muted": video.muted,
+                "volume": round(video.volume),
+                "rate": round(video.rate),
+                "controls": video.controls,
+                "fit": fit,
+            }])
         }
         MountItem::ScreenConfig { id, config } => json!(["scr", id, {
             "title": config.title.as_deref(),
@@ -219,6 +244,7 @@ fn kind_name(kind: ViewKind) -> &'static str {
         ViewKind::Screen => "screen",
         ViewKind::Modal => "modal",
         ViewKind::Input => "input",
+        ViewKind::Video => "video",
         _ => "view",
     }
 }
@@ -368,5 +394,25 @@ mod tests {
     fn image_sources() {
         assert_eq!(image_src("asset:/img/a.png"), "/assets/img/a.png");
         assert_eq!(image_src("https://x.dev/a.png"), "https://x.dev/a.png");
+    }
+
+    #[test]
+    fn video_props() {
+        let video = nsh_core::VideoProps {
+            source: Some("https://cdn.example.com/v.mp4".into()),
+            muted: true,
+            ..Default::default()
+        };
+        let op = item(&MountItem::NativeProps {
+            id: 9,
+            props: NativeProps::Video(Box::new(video)),
+        })
+        .unwrap();
+        assert_eq!(op[0], "vd");
+        assert_eq!(op[1], 9);
+        assert_eq!(op[2]["src"], "https://cdn.example.com/v.mp4");
+        assert_eq!(op[2]["autoplay"], true);
+        assert_eq!(op[2]["loop"], false);
+        assert_eq!(op[2]["muted"], true);
     }
 }

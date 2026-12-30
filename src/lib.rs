@@ -37,12 +37,11 @@ pub mod text;
 
 use std::sync::{Arc, Mutex};
 
-use nsh_core::MountBatch;
 use nsh_core::{
-    EventKind, EventPayload, Points, Size,
+    EventKind, EventPayload, MountBatch, Points, Size,
     element::{Registry, Root},
-    geometry::point,
-    platform::{ColorScheme, Idiom, Os},
+    geometry::{Edges, point},
+    platform::{ColorScheme, Idiom, Lifecycle, Locale, Os},
 };
 use nsh_engine::{App, EngineConfig, EngineControl, Environment, LocalEngine, MountSink};
 use serde_json::Value;
@@ -54,7 +53,7 @@ use crate::text::{Measure, MiniProgramTextEngine};
 pub const PLATFORM_NAME: &str = "miniprogram";
 
 /// What the Mini Program reports about the device at start
-/// (`wx.getWindowInfo()`, `wx.getAppBaseInfo()`).
+/// (`wx.getWindowInfo()`, `wx.getAppBaseInfo()`, `wx.getDeviceInfo()`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Device {
     /// The page's size in px (points).
@@ -67,6 +66,14 @@ pub struct Device {
     pub dark: bool,
     /// The OS WeChat runs on (`wx.getDeviceInfo().platform`).
     pub os: Os,
+    /// Safe-area insets `[top, right, bottom, left]` in points.
+    pub safe_area: [f32; 4],
+    /// Current software keyboard height in points.
+    pub keyboard_height: f32,
+    /// Active BCP 47 locale tag.
+    pub locale: Locale,
+    /// Application foreground/background lifecycle state.
+    pub lifecycle: Lifecycle,
 }
 
 impl Default for Device {
@@ -77,6 +84,10 @@ impl Default for Device {
             pixel_ratio: 2.0,
             dark: false,
             os: Os::Ios,
+            safe_area: [0.0; 4],
+            keyboard_height: 0.0,
+            locale: Locale::EN_US,
+            lifecycle: Lifecycle::Active,
         }
     }
 }
@@ -84,18 +95,37 @@ impl Default for Device {
 impl Device {
     /// The environment the engine runs the app in.
     pub fn environment(&self) -> Environment {
-        Environment {
+        let mut env = Environment {
             window: Size::new(Points(self.width), Points(self.height)),
+            safe_area: Edges {
+                top: Points(self.safe_area[0]),
+                right: Points(self.safe_area[1]),
+                bottom: Points(self.safe_area[2]),
+                left: Points(self.safe_area[3]),
+            },
+            keyboard_height: Points(self.keyboard_height),
             color_scheme: match self.dark {
                 true => ColorScheme::Dark,
                 false => ColorScheme::Light,
             },
             pixel_ratio: self.pixel_ratio,
+            locale: self.locale,
+            lifecycle: self.lifecycle,
             os: self.os,
             platform: Some(PLATFORM_NAME),
             idiom: Idiom::Phone,
+            tab_bar: false,
+            clipboard_images: Some(false),
+            scheme_links: Some(false),
+            audio: false,
+            web_input: false,
+            web_evaluate: false,
+            web_views: false,
+            shaders: false,
             ..Environment::default()
-        }
+        };
+        env.locale_settings.languages = nsh_core::platform::Languages::one(self.locale);
+        env
     }
 }
 
@@ -193,6 +223,7 @@ pub struct Runtime<M: Measure + 'static> {
     engine: LocalEngine<MiniProgramTextEngine<M>>,
     control: EngineControl,
     outbox: Arc<Mutex<Outbox>>,
+    device: Device,
 }
 
 impl<M: Measure + 'static> Runtime<M> {
@@ -220,6 +251,7 @@ impl<M: Measure + 'static> Runtime<M> {
             engine,
             control,
             outbox,
+            device,
         })
     }
 
@@ -309,9 +341,61 @@ impl<M: Measure + 'static> Runtime<M> {
 
     /// The page changed size or appearance.
     pub fn set_device(&mut self, device: Device) -> Pumped {
+        self.device = device;
         self.control
             .resize(Size::new(Points(device.width), Points(device.height)));
-        self.control.set_environment(device.environment());
+        self.control.set_environment(self.device.environment());
+        self.pump()
+    }
+
+    /// Updates viewport dimensions, appearance, and host OS while preserving
+    /// safe-area, keyboard, locale, and lifecycle state.
+    pub fn set_viewport(
+        &mut self,
+        width: f32,
+        height: f32,
+        pixel_ratio: f32,
+        dark: bool,
+        os: Os,
+    ) -> Pumped {
+        self.device.width = width;
+        self.device.height = height;
+        self.device.pixel_ratio = pixel_ratio;
+        self.device.dark = dark;
+        self.device.os = os;
+        self.control
+            .resize(Size::new(Points(width), Points(height)));
+        self.control.set_environment(self.device.environment());
+        self.pump()
+    }
+
+    /// Updates safe-area insets `[top, right, bottom, left]` in points.
+    pub fn set_safe_area(&mut self, top: f32, right: f32, bottom: f32, left: f32) -> Pumped {
+        self.device.safe_area = [top, right, bottom, left];
+        self.control.set_environment(self.device.environment());
+        self.pump()
+    }
+
+    /// Updates software keyboard height in points.
+    pub fn set_keyboard_height(&mut self, height: f32) -> Pumped {
+        self.device.keyboard_height = height.max(0.0);
+        self.control.set_environment(self.device.environment());
+        self.pump()
+    }
+
+    /// Updates application lifecycle state (`Active`, `Inactive`, `Background`).
+    pub fn set_lifecycle(&mut self, lifecycle: Lifecycle) -> Pumped {
+        self.device.lifecycle = lifecycle;
+        self.control.set_environment(self.device.environment());
+        self.pump()
+    }
+
+    /// Updates host locale from a BCP 47 tag (e.g. `"zh-CN"`, `"en-US"`).
+    pub fn set_locale(&mut self, tag: &str) -> Pumped {
+        if let Some(locale) = Locale::parse(tag) {
+            self.device.locale = locale;
+            self.control.set_environment(self.device.environment());
+        }
         self.pump()
     }
 }
@@ -408,10 +492,24 @@ mod tests {
         assert!(!environment.desktop());
         let android = Device {
             os: Os::Android,
+            safe_area: [44.0, 0.0, 34.0, 0.0],
+            keyboard_height: 280.0,
+            locale: Locale::parse("zh_CN").unwrap(),
+            lifecycle: Lifecycle::Background,
             ..Device::default()
         }
         .environment();
         assert_eq!(android.os.name(), "android");
         assert_eq!(android.platform_name(), "miniprogram");
+        assert!(!android.tab_bar);
+        assert_eq!(android.clipboard_images, Some(false));
+        assert_eq!(android.scheme_links, Some(false));
+        assert!(!android.web_views);
+        assert!(!android.shaders);
+        assert_eq!(android.safe_area.top.0, 44.0);
+        assert_eq!(android.safe_area.bottom.0, 34.0);
+        assert_eq!(android.keyboard_height.0, 280.0);
+        assert_eq!(android.locale.as_str(), "zh-CN");
+        assert_eq!(android.lifecycle, Lifecycle::Background);
     }
 }

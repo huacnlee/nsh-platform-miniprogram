@@ -117,3 +117,14 @@ test('scrolling to an offset set before still scrolls', () => {
   tree.apply([['sb', 2, 0, 10]])
   assert.equal(Math.round(tree.nodes.get(2).so[1]), 110)
 })
+
+test('video props are stored on video nodes', () => {
+  const tree = new Tree()
+  const patch = tree.apply([
+    ['c', 2, 'video'],
+    ['i', ROOT_ID, 2, null],
+    ['vd', 2, { src: 'https://example.com/v.mp4', autoplay: true, controls: true, fit: 'contain' }],
+  ])
+  assert.equal(patch['root.c'][0].k, 'video')
+  assert.equal(patch['root.c'][0].vd.src, 'https://example.com/v.mp4')
+})

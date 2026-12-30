@@ -4,19 +4,24 @@
 //!
 //! Exports: `nsh_mp_alloc` / `nsh_mp_free` (memory for strings JS passes),
 //! `nsh_mp_init` (the runner's [`crate::app!`]), `nsh_mp_start`,
-//! `nsh_mp_pump`, `nsh_mp_frame`, `nsh_mp_event`, `nsh_mp_text`, `nsh_mp_states`,
-//! `nsh_mp_scroll`,
-//! `nsh_mp_device`. After each, what the engine made arrives through the
-//! imports: `submit` per commit, `request_frame`, `schedule` (the next
-//! pump, in ms; -1 for none) and `report_error`.
+//! `nsh_mp_stop`, `nsh_mp_pump`, `nsh_mp_frame`, `nsh_mp_event`, `nsh_mp_text`,
+//! `nsh_mp_states`, `nsh_mp_scroll`, `nsh_mp_device`, `nsh_mp_safe_area`,
+//! `nsh_mp_keyboard`, `nsh_mp_lifecycle`, `nsh_mp_locale`. After each, what
+//! the engine made arrives through the imports: `submit` per commit,
+//! `request_frame`, `schedule` (the next pump, in ms; -1 for none) and
+//! `report_error`.
 //!
-//! Imports, module `nsh_mp`: those, `measure_text` and `log`. NSH's core
-//! asks for two more, module `nsh`: `now_ms` (a monotonic clock in ms) and
-//! `date_now_ms` (`Date.now()`) (NSH's `docs/dev/platforms.md`).
+//! Imports, module `nsh_mp`: those, `measure_text`, `log`, and `parse_url`
+//! (backing `nsh-core`'s `url-host` feature). NSH's core asks for three more,
+//! module `nsh`: `now_ms` (a monotonic clock in ms), `date_now_ms`
+//! (`Date.now()`), and `local_offset` (seconds east of UTC).
 
 use std::cell::RefCell;
 
-use nsh_core::element::{Registry, Root};
+use nsh_core::{
+    element::{Registry, Root},
+    platform::{Lifecycle, Os},
+};
 
 use crate::{Device, Pumped, Runtime, text::Measure};
 
@@ -34,6 +39,15 @@ unsafe extern "C" {
     fn js_measure_text(font: *const u8, font_len: usize, text: *const u8, text_len: usize) -> f64;
     #[link_name = "log"]
     fn js_log(level: u32, message: *const u8, len: usize);
+    #[link_name = "parse_url"]
+    fn js_parse_url(
+        input: *const u8,
+        input_len: usize,
+        base: *const u8,
+        base_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> usize;
 }
 
 /// Measures with the logic layer's canvas (`measure_text`).
@@ -55,14 +69,21 @@ thread_local! {
 
 /// The OS `nsh-mp.js` passes: 0 iOS, 1 Android, 2 macOS, 3 Windows,
 /// 4 Linux (`osCode` there).
-fn os_of(code: u32) -> nsh_core::platform::Os {
-    use nsh_core::platform::Os;
+fn os_of(code: u32) -> Os {
     match code {
         1 => Os::Android,
         2 => Os::MacOs,
         3 => Os::Windows,
         4 => Os::Linux,
         _ => Os::Ios,
+    }
+}
+
+fn lifecycle_of(code: u32) -> Lifecycle {
+    match code {
+        1 => Lifecycle::Inactive,
+        2 => Lifecycle::Background,
+        _ => Lifecycle::Active,
     }
 }
 
@@ -142,6 +163,60 @@ pub unsafe extern "C" fn nsh_mp_free(ptr: *mut u8, len: usize) {
     drop(unsafe { Vec::from_raw_parts(ptr, 0, len.max(1)) });
 }
 
+/// Host URL parser backing `nsh-core`'s `url-host` feature via JS `new URL(...)`.
+fn parse_url(input: &str, base: Option<&str>) -> Result<String, String> {
+    let (base_ptr, base_len) = match base {
+        Some("") => return Err("invalid base URL".into()),
+        Some(base) => (base.as_ptr(), base.len()),
+        None => (std::ptr::null(), 0),
+    };
+    let mut buf = vec![
+        0u8;
+        input
+            .len()
+            .saturating_add(base_len)
+            .saturating_add(33)
+            .max(256)
+    ];
+    loop {
+        // SAFETY: `input` and `base` stay live for the synchronous JS call;
+        // JS writes `[status_byte, utf8_bytes...]` only if `total <= buf.len()`.
+        let len = unsafe {
+            js_parse_url(
+                input.as_ptr(),
+                input.len(),
+                base_ptr,
+                base_len,
+                buf.as_mut_ptr(),
+                buf.len(),
+            )
+        };
+        if len == 0 {
+            return Err("invalid URL".into());
+        }
+        if len <= buf.len() {
+            let tag = buf[0];
+            let text = std::str::from_utf8(&buf[1..len])
+                .map(str::to_owned)
+                .unwrap_or_else(|_| "invalid URL".into());
+            return if tag == 0 { Ok(text) } else { Err(text) };
+        }
+        buf.resize(len, 0);
+    }
+}
+
+fn init_logging() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let _ = log::set_logger(&LOGGER);
+        log::set_max_level(log::LevelFilter::Info);
+        std::panic::set_hook(Box::new(|info| {
+            report_error(&format!("nsh panicked: {info}"))
+        }));
+        nsh_core::url_host::set_parser(parse_url);
+    });
+}
+
 /// Starts the app on a page `width` × `height` px; 1 if it started.
 #[unsafe(no_mangle)]
 pub extern "C" fn nsh_mp_start(
@@ -151,14 +226,7 @@ pub extern "C" fn nsh_mp_start(
     dark: u32,
     os: u32,
 ) -> u32 {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        let _ = log::set_logger(&LOGGER);
-        log::set_max_level(log::LevelFilter::Info);
-        std::panic::set_hook(Box::new(|info| {
-            report_error(&format!("nsh panicked: {info}"))
-        }));
-    });
+    init_logging();
     let Some((sets, root)) = APP.with(|a| a.borrow().as_ref().map(|make| make())) else {
         report_error("this module has no app: its runner calls `nsh_platform_miniprogram::app!`");
         return 0;
@@ -169,6 +237,7 @@ pub extern "C" fn nsh_mp_start(
         pixel_ratio,
         dark: dark != 0,
         os: os_of(os),
+        ..Device::default()
     };
     let Some(runtime) = Runtime::start(root, sets, device, HostMeasure) else {
         return 0;
@@ -176,6 +245,12 @@ pub extern "C" fn nsh_mp_start(
     RUNTIME.with(|r| *r.borrow_mut() = Some(runtime));
     with_runtime(Runtime::pump);
     1
+}
+
+/// Stops and drops the running engine instance.
+#[unsafe(no_mangle)]
+pub extern "C" fn nsh_mp_stop() {
+    RUNTIME.with(|r| *r.borrow_mut() = None);
 }
 
 /// Runs what is due (at the time `schedule` asked for, or after input JS
@@ -246,12 +321,36 @@ pub extern "C" fn nsh_mp_scroll(id: u32, x: f32, y: f32) {
 /// The page's size or appearance changed.
 #[unsafe(no_mangle)]
 pub extern "C" fn nsh_mp_device(width: f32, height: f32, pixel_ratio: f32, dark: u32, os: u32) {
-    let device = Device {
-        width,
-        height,
-        pixel_ratio,
-        dark: dark != 0,
-        os: os_of(os),
-    };
-    with_runtime(|r| r.set_device(device));
+    with_runtime(|r| r.set_viewport(width, height, pixel_ratio, dark != 0, os_of(os)));
+}
+
+/// Updates safe-area insets in points.
+#[unsafe(no_mangle)]
+pub extern "C" fn nsh_mp_safe_area(top: f32, right: f32, bottom: f32, left: f32) {
+    with_runtime(|r| r.set_safe_area(top, right, bottom, left));
+}
+
+/// Updates software keyboard height in points.
+#[unsafe(no_mangle)]
+pub extern "C" fn nsh_mp_keyboard(height: f32) {
+    with_runtime(|r| r.set_keyboard_height(height));
+}
+
+/// Updates lifecycle state (`0` active, `1` inactive, `2` background).
+#[unsafe(no_mangle)]
+pub extern "C" fn nsh_mp_lifecycle(state: u32) {
+    with_runtime(|r| r.set_lifecycle(lifecycle_of(state)));
+}
+
+/// Updates the host BCP 47 locale tag.
+///
+/// # Safety
+///
+/// `ptr..ptr + len` is memory from [`nsh_mp_alloc`] holding UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nsh_mp_locale(ptr: *const u8, len: usize) {
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let tag = String::from_utf8_lossy(bytes).into_owned();
+    with_runtime(|r| r.set_locale(&tag));
 }

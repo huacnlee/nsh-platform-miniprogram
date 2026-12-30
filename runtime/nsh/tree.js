@@ -1,13 +1,13 @@
 // The tree of views the render layer draws, kept in the logic layer as
 // plain objects, and the `setData` paths that bring the render layer up to
-// date after each batch of operations (`crates/nsh-miniprogram/
-// src/encode.rs` lists them).
+// date after each batch of operations (`src/encode.rs` lists them).
 //
-// A node is `{ id, k, f, s, p, io, t, h, cs, im, c }`: its kind, frame
-// `[x, y, width, height]`, inline CSS, whether it takes presses (`p`) and
-// press in / out (`io`), its text, a scroll view's axis and content size,
-// an image, its drawing as a picture (`cv`, a PNG data URL), and its children in drawing order (the last on top). The page's
-// data is `{ root }`, the node of NSH's root view.
+// A node is `{ id, k, f, s, p, io, lp, t, h, cs, im, cv, vd, c }`: its kind,
+// frame `[x, y, width, height]`, inline CSS, whether it takes presses (`p`),
+// press in / out (`io`) and long press (`lp`), its text, a scroll view's axis
+// and content size, an image, its drawing as a picture (`cv`, a PNG data URL),
+// a video's props (`vd`), and its children in drawing order (the last on top).
+// The page's data is `{ root }`, the node of NSH's root view.
 
 'use strict'
 
@@ -27,7 +27,7 @@ const STATE_PRESSED = 1
 const STATE_FOCUSED = 4
 
 function node(id, kind) {
-  return { id, k: kind, f: [0, 0, 0, 0], s: '', p: false, io: false, lp: false, t: null, h: false, cs: null, im: null, cv: null, c: [] }
+  return { id, k: kind, f: [0, 0, 0, 0], s: '', p: false, io: false, lp: false, t: null, h: false, cs: null, im: null, cv: null, vd: null, c: [] }
 }
 
 class Tree {
@@ -223,6 +223,9 @@ class Tree {
         case 'cv':
           this.drawings.set(id, op[2])
           this.redraw.add(id)
+          break
+        case 'vd':
+          this.set(id, 'vd', op[2], touch)
           break
         case 'scr': {
           const screen = this.nodes.get(id)

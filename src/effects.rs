@@ -178,20 +178,30 @@ fn gradient(g: &Gradient) -> String {
             if bottom { "bottom" } else { "top" },
             if right { "right" } else { "left" }
         ),
-        GradientKind::Radial { circle, size, x, y } => {
-            let size = match size {
-                GradientSize::ClosestSide => "closest-side",
-                GradientSize::ClosestCorner => "closest-corner",
-                GradientSize::FarthestSide => "farthest-side",
-                GradientSize::FarthestCorner => "farthest-corner",
-            };
-            format!(
-                "{repeating}radial-gradient({} {size} at {}% {}%, {stops})",
-                if circle { "circle" } else { "ellipse" },
+        GradientKind::Radial { circle, size, x, y } => match size {
+            GradientSize::Radii { x: rx, y: ry } => format!(
+                "{repeating}radial-gradient({} {} at {}% {}%, {stops})",
+                origin(rx),
+                origin(ry),
                 x.0 * 100.0,
                 y.0 * 100.0
-            )
-        }
+            ),
+            keyword => {
+                let size_name = match keyword {
+                    GradientSize::ClosestSide => "closest-side",
+                    GradientSize::ClosestCorner => "closest-corner",
+                    GradientSize::FarthestSide => "farthest-side",
+                    GradientSize::FarthestCorner => "farthest-corner",
+                    GradientSize::Radii { .. } => unreachable!(),
+                };
+                format!(
+                    "{repeating}radial-gradient({} {size_name} at {}% {}%, {stops})",
+                    if circle { "circle" } else { "ellipse" },
+                    x.0 * 100.0,
+                    y.0 * 100.0
+                )
+            }
+        },
         GradientKind::Conic { from, x, y } => format!(
             "{repeating}conic-gradient(from {}deg at {}% {}%, {stops})",
             degrees(from),
