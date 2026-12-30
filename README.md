@@ -35,17 +35,28 @@ nsh run --target miniprogram                        # builds it and opens it in 
 `nsh.json` then has:
 
 ```json
-{ "dependencies": { "nsh-platform-miniprogram": "^0.1.0" } }
+{ "dependencies": { "nsh-platform-miniprogram": "^0.12.0" } }
+```
+
+Optional WeChat settings live under `"miniprogram"` in `nsh.json`:
+
+```json
+{
+  "miniprogram": {
+    "appId": "wx1234567890abcdef",
+    "minBaseLib": "3.7.0"
+  }
+}
 ```
 
 For `--target miniprogram`, `nsh` builds the platform's binary `nsh-platform-miniprogram` in the app's
 `.nsh/platforms/miniprogram` and runs it. The app is not linked with the platform: it stays a TSX or Rust app as it
 was. The project it writes opens in
 [WeChat DevTools](https://developers.weixin.qq.com/miniprogram/dev/devtools/download.html) (`brew install --cask
-wechatwebdevtools`); `--appid <id>` sets the project's AppID (the default is a test AppID). `nsh run` opens it through
+wechatwebdevtools`); `--appid <id>` overrides `miniprogram.appId` (the default is a tourist AppID). `nsh run` opens it through
 DevTools' command line, which needs **Settings → Security → Service port** turned on.
 
-To follow this repository's `main` (which tracks NSH nightly) instead of a release, add it from GitHub:
+To track this repository's `main` directly instead of a crates.io release, add it from GitHub:
 `nsh add github:huacnlee/nsh-platform-miniprogram`.
 
 In the app, the platform is `platform.name === "miniprogram"` (TSX) or `platform_name() == "miniprogram"` (Rust); `platform.os` is the OS of the phone WeChat runs on (`"ios"` or `"android"`).
@@ -81,14 +92,14 @@ measured them.
   build for WebAssembly yet.
 - Shown: views (background, corners, borders, opacity, clipping, shadows, gradients, filters, the backdrop's blur,
   transforms, style transitions and keyframes), text (spans of their own font, size, weight, color, decoration and
-  spacing on a shared baseline, inline views), images by URL and the app's own, canvases (drawn in the logic layer and shown as pictures), scroll views
+  spacing on a shared baseline, inline views), images by URL and the app's own, videos (`<video>`), canvases (drawn in the logic layer and shown as pictures), scroll views
   (and scrolling them from the app), text inputs (single and multiline: typing, submit, focus), taps (`onPress`,
   `onPressIn` / `onPressOut`, `onLongPress`) and press states (`active:`), the native animation graph (springs,
   timings, values that follow scroll offsets), navigation stacks on the Mini Program's own pages (its navigation
-  bar, back button and back gesture), modals and sheets over the top page, light and dark appearance, window
-  resizes.
+  bar, back button and back gesture), modals and sheets over the top page, light and dark appearance, safe areas,
+  software keyboard height, locale, foreground/background lifecycle, window resizes.
 - Not yet: the app's font files, gestures beyond taps (drags, pinches), pull to refresh, sticky list cells, images on
-  canvases, inline views aligned other than on the baseline, video, web views.
+  canvases, inline views aligned other than on the baseline, web views.
 
 Pull requests for any of these are welcome.
 
@@ -103,17 +114,14 @@ registry) and ships brotli-compressed (`app.wasm.br`, loaded by `WXWebAssembly` 
 | `examples/counter` | 2.42 MB | 0.72 MB |
 | NSH's `examples/gallery-rs` | 6.28 MB | 1.54 MB |
 
-`package` warns when the compressed module passes 2 MB.
+`package` fails when the main package passes 2 MiB (`--allow-oversize` downgrades it to a warning for local DevTools debugging).
 
 ## Following NSH
 
-The platform is built against a version of NSH: mount items, the text engine and events are NSH's protocol and grow
-with each release. Each release of this platform names the NSH version it supports; on WebAssembly NSH's crates import
-a few functions from their host (`nsh.now_ms`, `nsh.date_now_ms`, `nsh.local_offset`), and `package` fails when a
-newer NSH asks for one the runtime does not provide.
-
-This repository follows NSH nightly: its NSH crates come from `longbridge/nsh`'s `main` (`Cargo.toml`), the branch
-the nightly `nsh` is built from, and CI packages the example with the nightly `nsh`.
+The platform is built against NSH `0.12.0`: mount items, the text engine and events are NSH's protocol and grow
+with each release. Each release of this platform aligns its version with the NSH release it supports; on WebAssembly
+NSH's crates import a few functions from their host (`nsh.now_ms`, `nsh.date_now_ms`, `nsh.local_offset`,
+`nsh_mp.parse_url`), and `package` fails when a newer NSH asks for one the runtime does not provide.
 
 ## Development
 

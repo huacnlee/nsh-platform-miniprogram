@@ -32,16 +32,27 @@ nsh run --target miniprogram                        # 构建并在微信开发�
 之后 `nsh.json` 中会有：
 
 ```json
-{ "dependencies": { "nsh-platform-miniprogram": "^0.1.0" } }
+{ "dependencies": { "nsh-platform-miniprogram": "^0.12.0" } }
+```
+
+可选的微信配置写在 `nsh.json` 的 `"miniprogram"` 下：
+
+```json
+{
+  "miniprogram": {
+    "appId": "wx1234567890abcdef",
+    "minBaseLib": "3.7.0"
+  }
+}
 ```
 
 `--target miniprogram` 时，`nsh` 在应用的 `.nsh/platforms/miniprogram` 中构建平台的二进制 `nsh-platform-miniprogram`
 并运行它。应用本身不链接这个平台，原来是 TSX 还是 Rust 应用都不变。生成的项目用
 [微信开发者工具](https://developers.weixin.qq.com/miniprogram/dev/devtools/download.html)（`brew install --cask
-wechatwebdevtools`）打开；`--appid <id>` 设置项目的 AppID（默认是测试号）。`nsh run` 通过开发者工具的命令行打开项目，
+wechatwebdevtools`）打开；`--appid <id>` 覆盖 `miniprogram.appId`（默认是测试号）。`nsh run` 通过开发者工具的命令行打开项目，
 需要先开启 **设置 → 安全设置 → 服务端口**。
 
-想跟随本仓库的 `main`（它跟随 NSH nightly）而不是发布版，可以从 GitHub 添加：
+想直接跟随本仓库的 `main` 而不是 crates.io 发布版，可以从 GitHub 添加：
 `nsh add github:huacnlee/nsh-platform-miniprogram`。
 
 在应用中，平台是 `platform.name === "miniprogram"`（TSX）或 `platform_name() == "miniprogram"`（Rust）；`platform.os` 是微信所在手机的系统（`"ios"` 或 `"android"`）。
@@ -74,13 +85,13 @@ src/cli/（nshm 的二进制 nsh-platform-miniprogram）
 
 - 支持用 **Rust** 编写的应用（`nsh.json` 的 `"rust"` 和 `"root"`）。TSX 应用需要 QuickJS，本平台暂未把它构建到 WebAssembly。
 - 已支持：视图（背景、圆角、边框、不透明度、裁剪、阴影、渐变、滤镜、背景模糊、变换、样式过渡和关键帧动画），
-  文本（各 span 保留自己的字体、字号、字重、颜色、装饰线和字距，共用基线；行内视图），URL 图片和应用自带的图片，canvas（在逻辑层绘制，
+  文本（各 span 保留自己的字体、字号、字重、颜色、装饰线和字距，共用基线；行内视图），URL 图片和应用自带的图片，视频（`<video>`），canvas（在逻辑层绘制，
   以图片显示），滚动视图（以及由应用滚动），文本输入（单行和多行：输入、提交、焦点），点击（`onPress`、
   `onPressIn` / `onPressOut`、`onLongPress`）和按下状态（`active:`），原生动画图（弹簧、时间曲线、跟随滚动偏移的值），
   基于小程序页面的导航栈（小程序自己的导航栏、返回按钮和返回手势），显示在顶层页面之上的模态框和底部弹层，
-  浅色和深色外观，窗口尺寸变化。
+  浅色和深色外观、安全区、软键盘高度、区域语言、前后台生命周期和窗口尺寸变化。
 - 尚未支持：应用自带的字体文件，点击以外的手势（拖动、捏合），下拉刷新，列表的吸顶单元格，canvas 上的图片，
-  基线以外对齐方式的行内视图，视频，web view。
+  基线以外对齐方式的行内视图，web view。
 
 欢迎为以上任何一项提交 PR。
 
@@ -95,15 +106,13 @@ src/cli/（nshm 的二进制 nsh-platform-miniprogram）
 | `examples/counter` | 2.42 MB | 0.72 MB |
 | NSH 的 `examples/gallery-rs` | 6.28 MB | 1.54 MB |
 
-压缩后超过 2 MB 时 `package` 会给出警告。
+主包超过 2 MiB 时 `package` 会报错（本地开发者工具调试可传入 `--allow-oversize` 降级为警告）。
 
 ## 跟随 NSH
 
-本平台针对某个 NSH 版本构建：挂载条目、文本引擎和事件是 NSH 的协议，会随每次发布扩展。本平台每次发布都会注明所支持的
-NSH 版本；在 WebAssembly 中，NSH 的 crate 会从宿主导入几个函数（`nsh.now_ms`、`nsh.date_now_ms`、`nsh.local_offset`），
-新版 NSH 需要运行时未提供的导入时，`package` 会报错。
-
-本仓库跟随 NSH nightly：NSH 的 crate 取自 `longbridge/nsh` 的 `main`（`Cargo.toml`），即 nightly 版 `nsh` 的构建来源；CI 用 nightly 版 `nsh` 打包示例。
+本平台针对 NSH `0.12.0` 构建：挂载条目、文本引擎和事件是 NSH 的协议，会随每次发布扩展。本平台版本号与所支持的 NSH
+版本对齐；在 WebAssembly 中，NSH 的 crate 会从宿主导入几个函数（`nsh.now_ms`、`nsh.date_now_ms`、`nsh.local_offset`、
+`nsh_mp.parse_url`），新版 NSH 需要运行时未提供的导入时，`package` 会报错。
 
 ## 开发
 
