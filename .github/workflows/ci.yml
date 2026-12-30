@@ -28,11 +28,16 @@ jobs:
         run: cargo test --locked
       - name: Clippy (host)
         run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Clippy (wasm32)
-        run: cargo clippy --lib --target wasm32-unknown-unknown --locked -- -D warnings
-      - name: Build WebAssembly backend
-        run: cargo build --lib --target wasm32-unknown-unknown --release --locked
-      - name: Runtime tests
+      - name: Clippy (wasm32 Rust-root and browser features)
+        run: |
+          cargo clippy --lib --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo clippy --lib --features browser --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo clippy --lib --features "browser,editor,rich-editor,plot,term,highlight,math,emoji-picker" --target wasm32-unknown-unknown --locked -- -D warnings
+      - name: Build WebAssembly backends
+        run: |
+          cargo build --lib --target wasm32-unknown-unknown --release --locked
+          cargo build --lib --features browser --target wasm32-unknown-unknown --release --locked
+      - name: Runtime unit tests
         run: node --test 'runtime/test/*.test.js'
       - name: Install GTK for the NSH development host
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev
@@ -42,10 +47,15 @@ jobs:
           curl -fsSL https://github.com/longbridge/nsh/releases/download/v0.12.0/nsh-linux-x86_64.tar.gz \
             | tar -xz -C "$RUNNER_TEMP/nsh"
           echo "$(dirname "$(find "$RUNNER_TEMP/nsh" -type f -name nsh | head -n1)")" >> "$GITHUB_PATH"
-      - name: Package the counter with this checkout's platform
+      - name: Package Rust-root and TSX examples with this checkout's platform
         run: |
           cargo install --path . --locked
           nsh --version
           nsh package examples/counter --target miniprogram --out "$RUNNER_TEMP/mp-counter"
-      - name: Run the packaged module through the runtime
-        run: NSH_MP_PROJECT="$RUNNER_TEMP/mp-counter" node --test 'runtime/test/*.test.js'
+          nsh package examples/counter-tsx --target miniprogram --out "$RUNNER_TEMP/mp-counter-tsx"
+      - name: Run packaged Rust-root and TSX modules through the runtime
+        run: |
+          NSH_MP_PROJECT="$RUNNER_TEMP/mp-counter" \
+          NSH_MP_TSX_PROJECT="$RUNNER_TEMP/mp-counter-tsx" \
+          NSH_MP_WASM="examples/counter-tsx/.nsh/miniprogram/runner/target/wasm32-unknown-unknown/release/nsh_miniprogram_runner.wasm" \
+            node --test 'runtime/test/*.test.js'

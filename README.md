@@ -44,19 +44,27 @@ Optional WeChat settings live under `"miniprogram"` in `nsh.json`:
 {
   "miniprogram": {
     "appId": "wx1234567890abcdef",
-    "minBaseLib": "3.7.0"
+    "minBaseLib": "3.7.0",
+    "runtimeConfig": { "apiBase": "https://api.example.com" },
+    "features": ["highlight", "math"]
   }
 }
 ```
 
+- `appId`: Mini Program AppID (`--appid <id>` overrides it; default: `touristappid`).
+- `minBaseLib`: minimum WeChat base library written to `project.config.json` (default: `3.7.0`).
+- `runtimeConfig`: optional JSON value forwarded into `nsh/mode.js` and exposed as `globalThis.__NSH_MP_CONFIG__` before a TSX app runs.
+- `features`: optional `nsh/base` features or parts to retain in TSX runners (also reads top-level `"features"`). Heavy enhancements such as `highlight` and `math` stay off by default on Mini Program to protect WeChat's 2 MiB subpackage limit.
+
 > Note: `nsh 0.12.0` prints ``unknown key `miniprogram`, ignored`` when reading these settings; the platform CLI still reads and applies them.
+
+For third-party native UI-set nshms that do not target WebAssembly, map them to a TypeScript/JavaScript implementation via `"resolve": { "alias": { "my-native-ui": "./src/mp-shim.ts" } }` in `nsh.json`.
 
 For `--target miniprogram`, `nsh` builds the platform's binary `nsh-platform-miniprogram` in the app's
 `.nsh/platforms/miniprogram` and runs it. The app is not linked with the platform: it stays a TSX or Rust app as it
 was. The project it writes opens in
 [WeChat DevTools](https://developers.weixin.qq.com/miniprogram/dev/devtools/download.html) (`brew install --cask
-wechatwebdevtools`); `--appid <id>` overrides `miniprogram.appId` (the default is a tourist AppID). `nsh run` opens it through
-DevTools' command line, which needs **Settings → Security → Service port** turned on.
+wechatwebdevtools`); `nsh run` opens it through DevTools' command line, which needs **Settings → Security → Service port** turned on.
 
 To track this repository's `main` directly instead of a crates.io release, add it from GitHub:
 `nsh add github:huacnlee/nsh-platform-miniprogram`.
@@ -66,32 +74,38 @@ In the app, the platform is `platform.name === "miniprogram"` (TSX) or `platform
 ## How it works
 
 ```
-your app (Rust)        components, layout, state
-nsh-engine             LocalEngine, in WebAssembly in the Mini Program's logic layer
+your app (Rust or TSX)  components, layout, state
+nsh-engine              LocalEngine (plus nsh-engine/browser for TSX), in WebAssembly in the logic layer
 nsh-platform-miniprogram (one crate: the library is the backend, the binary the CLI)
-  src/lib.rs           Runtime: starts the engine, pumps it, sends taps, scrolls and size changes
-  src/encode.rs        each MountBatch → JSON operations (["c", 2, "view"], ["f", 2, 0, 0, 100, 40], ...)
-  src/text.rs          a TextEngine on the logic layer's canvas measureText; lines of styled runs broken on the engine's side
-  src/effects.rs       shadows, gradients, filters, transforms, transitions as CSS
-  src/anim.rs          NSH's animation graph, ticked on the Mini Program's frames; bound values as inline CSS
-  src/canvas.rs        a canvas's drawing as 2D context calls, replayed by nsh/canvas.js
-  src/ffi.rs           the module's exports (nsh_mp_*) and imports (nsh_mp.*, nsh.*)
+  src/lib.rs            Runtime: starts the engine, pumps it, sends taps, scrolls and device/lifecycle updates
+  src/encode.rs         each MountBatch → JSON operations (["c", 2, "view"], ["f", 2, 0, 0, 100, 40], ...)
+  src/text.rs           a TextEngine on the logic layer's canvas measureText; lines of styled runs broken on the engine's side
+  src/effects.rs        shadows, gradients, filters, transforms, transitions as CSS
+  src/anim.rs           NSH's animation graph, ticked on the Mini Program's frames; bound values as inline CSS
+  src/canvas.rs         a canvas's drawing as 2D context calls, replayed by nsh/canvas.js
+  src/browser/          host-JS value and reactive bridge adapted from NSH's nsh-platform-web (feature `browser`)
+  src/host_backends.rs  Storage, Clipboard, Picker, and Audio backends wired to WeChat `wx.*` APIs
+  src/ffi.rs            the module's exports (nsh_mp_*, nsh_browser_*) and imports (nsh_mp.*, nsh_browser.*, nsh.*)
 runtime/
-  nsh/nsh-mp.js        loads app.wasm.br (WXWebAssembly), runs timers and frames, routes events
-  nsh/tree.js          the views as a tree of plain objects; each batch becomes the fewest setData paths
-  components/nsh-node  a recursive component: each view absolutely positioned at the frame NSH laid out
+  nsh/nsh-mp.js         loads app.wasm.br (WXWebAssembly), runs timers and frames, routes events and host services
+  nsh/browser-host.js   wires nsh_browser_* to WeChat's JS engine via static CommonJS facades (no `eval`)
+  nsh/polyfills.js      pure-JS TextEncoder/TextDecoder, URL, Blob/File, AbortController, WeakRef helpers
+  nsh/tree.js           the views as a tree of plain objects; each batch becomes the fewest setData paths
+  components/nsh-node   a recursive component: each view absolutely positioned at the frame NSH laid out
 src/cli/ (the nshm's binary nsh-platform-miniprogram)
-  package / run        `$NSH build <app>`, a cdylib runner on NSH's generated `nsh_rust_app`, built for
-                       wasm32 for size, imports checked, the project written with the module brotli-compressed
+  package / run         Rust-root: links NSH's `nsh_rust_app` (`app_ui_sets()`) into a single package
+                        TSX: `$NSH build --release --split`, prunes `nsh/base` parts (`prune.rs`), rewrites ESM
+                        to CommonJS with OXC (`cjs.rs`), extracts i18n, builds a `browser` runner, checks
+                        imports/exports, and writes WeChat subpackages with 2 MiB budget enforcement
 ```
 
 NSH lays out everything; the Mini Program only places views at their frames and draws text lines where the engine
-measured them.
+measured them. TSX apps run directly in WeChat's JavaScript engine via NSH's `nsh-engine/browser` bridge without
+embedding QuickJS or using `eval`.
 
 ## Status
 
-- Apps written in **Rust** (`nsh.json` `"rust"` and `"root"`). TSX apps need QuickJS, which this platform does not
-  build for WebAssembly yet.
+- Supports both **Rust-root** (`nsh.json` `"rust"` + `"root"`) and **TSX** (`nsh.json` `"entry"` / `App.tsx`) apps.
 - Shown: views (background, corners, borders, opacity, clipping, shadows, gradients, filters, the backdrop's blur,
   transforms, style transitions and keyframes), text (spans of their own font, size, weight, color, decoration and
   spacing on a shared baseline, inline views), images by URL and the app's own, videos (`<video>`: `autoplay`, `loop`,
@@ -102,47 +116,57 @@ measured them.
   `onPressIn` / `onPressOut`, `onLongPress`) and press states (`active:`), the native animation graph (springs,
   timings, values that follow scroll offsets), navigation stacks on the Mini Program's own pages (its navigation
   bar, back button and back gesture), modals and sheets over the top page, light and dark appearance, safe areas,
-  software keyboard height, locale, foreground/background lifecycle, window resizes.
+  software keyboard height, locale, foreground/background lifecycle, window resizes, and WeChat-backed `Storage`,
+  `Clipboard`, `Picker`, `AudioPlayer`, and `nsh/i18n` for TSX apps.
 - Not yet: the app's font files, video `volume` control (WeChat `<video>` has no volume API; only `muted` is
   supported), gestures beyond taps (drags, pinches), pull to refresh, sticky list cells, images on canvases, inline
-  views aligned other than on the baseline, web views.
+  views aligned other than on the baseline, web views, custom shaders.
 
 Pull requests for any of these are welcome.
 
 ## Package size
 
-A Mini Program's main package is limited to 2 MB. The module is built with `opt-level = "z"`, fat LTO and
-`panic = "abort"`, links only the app's own UI sets (`nsh_rust_app::app_ui_sets()`, without `nsh/base`'s TSX
-registry) and ships brotli-compressed (`app.wasm.br`, loaded by `WXWebAssembly` from base library 2.14.0).
+WeChat limits each package (main or subpackage) to **2 MiB** and the whole Mini Program to **20 MiB**. Modules are
+built with `opt-level = "z"`, fat LTO, `panic = "abort"`, and wasm32 size-gating features in `nsh-core`, then shipped
+brotli-compressed (`app.wasm.br`, loaded by `WXWebAssembly`):
 
-| App | Module | Compressed |
-|---|---|---|
-| `examples/counter` | 3.19 MB | 0.93 MB |
-| NSH's `examples/gallery-rs` | 6.28 MB | 1.54 MB |
+- **Rust-root apps** ship as a single package (`nsh/app.wasm.br`), linking only `nsh_rust_app::app_ui_sets()`.
+- **TSX apps** statically prune `nsh/base` to the exact parts the bundle imports (zero parts for apps that only use
+  primitives or `NavStack`/`Input`) and split output into WeChat subpackages: `pkg-nsh-wasm` (WASM engine), `pkg-app`
+  (compiled app bundle), optional `pkg-i18n` (extracted UTF-8 translations), and optional `pkg-chunks` (dynamic split
+  chunks), with a budget-checked `preloadRule` and `lazyCodeLoading: "requiredComponents"`.
 
-`package` fails when the main package passes 2 MiB (`--allow-oversize` downgrades it to a warning for local DevTools debugging).
+| App | Mode | Uncompressed WASM | Brotli `.wasm.br` |
+|---|---|---|---|
+| `examples/counter` | Rust-root | 3.19 MB | 0.93 MB |
+| `examples/counter-tsx` | TSX (pruned) | 3.87 MB | 1.09 MB |
+
+`package` fails when any package exceeds 2 MiB or the total exceeds 20 MiB (`--allow-oversize` downgrades this to a
+warning for local DevTools debugging).
 
 ## Following NSH
 
-The platform is built against NSH `0.12.0`: mount items, the text engine and events are NSH's protocol and grow
-with each release. Each release of this platform aligns its version with the NSH release it supports; on WebAssembly
-NSH's crates import a few functions from their host (`nsh.now_ms`, `nsh.date_now_ms`, `nsh.local_offset`),
-and `package` fails when a newer NSH asks for one the runtime does not provide.
+The platform is built against NSH `0.12.0`: mount items, the text engine, the browser bridge protocol, and events grow
+with each release. Each release of this platform aligns its version with the NSH release it supports; `package` checks
+every WebAssembly import (`nsh.*`, `nsh_mp.*`, `nsh_browser.*`) and TSX export before writing the project.
 
 ## Development
 
 ```sh
-cargo test                                   # the backend (a counter on a LocalEngine) and the CLI
-node --test 'runtime/test/*.test.js'         # the runtime's tree
+cargo test --locked                                        # backend (LocalEngine counter) and CLI (prune, CJS, project)
+node --test 'runtime/test/*.test.js'                       # tree, polyfills, and CJS facade unit tests
 
-# the whole app: package the counter, then run its real module on Node through the real runtime
-# (install this checkout's platform binary on PATH first; nsh runs it for --target miniprogram)
+# End-to-end headless verification on Node through the real runtime and compiled WASM modules
 cargo install --path . --locked
 nsh package examples/counter --target miniprogram --out /tmp/mp-counter
-NSH_MP_PROJECT=/tmp/mp-counter node --test 'runtime/test/*.test.js'
+nsh package examples/counter-tsx --target miniprogram --out /tmp/mp-counter-tsx
+NSH_MP_PROJECT=/tmp/mp-counter \
+NSH_MP_TSX_PROJECT=/tmp/mp-counter-tsx \
+NSH_MP_WASM=examples/counter-tsx/.nsh/miniprogram/runner/target/wasm32-unknown-unknown/release/nsh_miniprogram_runner.wasm \
+  node --test 'runtime/test/*.test.js'
 ```
 
-`NSH_MINIPROGRAM_SOURCE=<checkout>` makes the CLI build runners on a local checkout of this repository.
+`NSH_MINIPROGRAM_SOURCE=<checkout>` makes the CLI build runners against a local checkout of this repository.
 
 ## License
 
