@@ -47,6 +47,18 @@ fn font_size_of(font: &str) -> f32 {
         .unwrap_or(14.0)
 }
 
+/// Measures text width for canvas `measureText` via the host canvas context.
+#[cfg(all(feature = "browser", target_arch = "wasm32"))]
+pub(crate) fn canvas_width(font: &nsh_core::canvas::CanvasFont, text: &str) -> f32 {
+    crate::ffi::measure_text(&crate::canvas::font_css(font), text)
+}
+
+/// Approximates canvas text ascent/descent extents from the font size.
+#[cfg(all(feature = "browser", target_arch = "wasm32"))]
+pub(crate) fn canvas_extent(font: &nsh_core::canvas::CanvasFont) -> (f32, f32) {
+    (font.size.0 * 0.93, font.size.0 * 0.24)
+}
+
 /// How one run of a text is measured and drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunStyle {
@@ -289,7 +301,7 @@ impl<M: Measure> MiniProgramTextEngine<M> {
 /// layer resolve `sans-serif` to different fonts (Helvetica and PingFang SC
 /// in WeChat DevTools on a Mac), so lines measured in one would not fit in
 /// the other. WeChat's own on iOS first, then the common system fonts.
-const DEFAULT_FAMILY: &str = "'PingFang SC','Helvetica Neue',Helvetica,Arial,sans-serif";
+pub(crate) const DEFAULT_FAMILY: &str = "'PingFang SC','Helvetica Neue',Helvetica,Arial,sans-serif";
 
 /// The CSS family list of a text in `name` (the default's without one).
 fn family(name: Option<&str>) -> String {

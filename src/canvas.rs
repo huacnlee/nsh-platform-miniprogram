@@ -177,9 +177,9 @@ fn rule(r: FillRule) -> &'static str {
     }
 }
 
-fn font(f: &CanvasFont) -> String {
+pub(crate) fn font_css(f: &CanvasFont) -> String {
     let family = f.family.as_deref().map_or_else(
-        || "system-ui, sans-serif".to_owned(),
+        || crate::text::DEFAULT_FAMILY.to_owned(),
         |f| format!("\"{f}\""),
     );
     format!(
@@ -262,7 +262,7 @@ pub fn encode(drawing: &Drawing) -> String {
                 w.f(offset.x.0);
                 w.f(offset.y.0);
             }),
-            CanvasOp::Font(f) => w.op("=font", |w| w.str(&font(f))),
+            CanvasOp::Font(f) => w.op("=font", |w| w.str(&font_css(f))),
             // Browsers' canvases draw no number forms (the shorthand only
             // takes `small-caps`).
             CanvasOp::FontVariantNumeric(_) => {}

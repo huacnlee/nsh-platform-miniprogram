@@ -5,7 +5,7 @@
 # backend the binary's runner links into the app's WebAssembly module.
 [package]
 name = "nsh-platform-miniprogram"
-description = "A community-maintained NSH platform nshm: runs Native Shell apps in WeChat Mini Programs (`--target miniprogram`)."
+description = "A community-maintained NSH platform nshm: runs Native Shell apps (Rust-root and TSX) in WeChat Mini Programs (`--target miniprogram`)."
 # A literal version: `nsh` reads it from here as the nshm's version.
 version = "0.12.0"
 edition = "2024"
@@ -20,6 +20,21 @@ include = ["/src", "/runtime", "!/runtime/test", "/nsh.json", "/README.md", "/LI
 missing_docs = "warn"
 unreachable_pub = "deny"
 
+[features]
+default = []
+# TSX app support via NSH's host-JS bridge (`nsh-engine/browser`) and pruned
+# `nsh/base` component parts selected from the compiled JS bundle.
+browser = ["nsh-engine/browser", "dep:nsh-base", "dep:rustc-hash"]
+# Optional heavy parts of `nsh/base`, enabled only when the app imports them
+# or requests them via `nsh.json` `"features"` / `"miniprogram.features"`.
+editor = ["browser", "nsh-base/editor"]
+rich-editor = ["browser", "nsh-base/rich-editor"]
+plot = ["browser", "nsh-base/plot"]
+term = ["browser", "nsh-base/term"]
+highlight = ["browser", "nsh-base/highlight"]
+math = ["browser", "nsh-base/math"]
+emoji-picker = ["browser", "nsh-base/emoji-picker"]
+
 [lib]
 path = "src/lib.rs"
 
@@ -28,9 +43,11 @@ name = "nsh-platform-miniprogram"
 path = "src/cli/main.rs"
 
 [dependencies]
+nsh-base = { version = "0.12", default-features = false, optional = true }
 nsh-core = { version = "0.12", features = ["webview-no-downloads"] }
 nsh-engine = { version = "0.12", default-features = false }
 log = "0.4"
+rustc-hash = { version = "2", optional = true }
 serde_json = "1"
 
 # Strip unused font/image/fs/media-session tables on wasm32 so the
@@ -42,6 +59,12 @@ nsh-core = { version = "0.12", features = ["woff-gate", "imagesize-gate", "fs-ga
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 anyhow = "1"
 brotli = "8"
+oxc = { version = "0.153", features = ["codegen", "semantic", "ast_visit"] }
+
+# Used only in CLI unit tests to assert that `src/cli/prune.rs` covers every
+# component, class, and module across all `nsh_base::parts::ALL` parts.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+nsh-base = { version = "0.12", default-features = false, features = ["editor", "emoji-picker", "plot", "rich-editor", "term"] }
 
 # Its own workspace: nsh builds the nshm in the app's `.nsh/platforms/miniprogram`,
 # inside the app's Cargo workspace when the app is a Rust one.
