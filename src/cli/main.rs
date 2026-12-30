@@ -4,26 +4,22 @@
 //! arguments, `NSH` set to the nsh executable (NSH's external target
 //! protocol, its `docs/dev/platforms.md`).
 //!
-//! `package` turns an NSH app into a WeChat Mini Program project:
-//!
-//! 1. `$NSH build <app>` describes the app's Rust crates and writes NSH's
-//!    generated workspace, whose crate `rust-app` (`nsh_rust_app`) has the
-//!    app's UI sets and root;
-//! 2. a runner crate in `.nsh/miniprogram/runner` links it with this
-//!    platform's backend ([`runner`]) and is built for
-//!    `wasm32-unknown-unknown`;
-//! 3. the module's imports are checked against what the runtime provides
-//!    ([`wasm::imports`]);
-//! 4. the runtime (`runtime/`, embedded here) and the module are written
-//!    out as a project WeChat DevTools opens ([`project`]).
+//! Supports both Rust-root apps (`nsh.json` `"root"`) and TSX apps (`nsh.json`
+//! `"entry"` or `App.tsx`, compiled via `nsh build --release --split`, analyzed
+//! for minimal `nsh/base` parts by [`prune`], rewritten into CommonJS by
+//! [`cjs`], and packaged into WeChat subpackages by [`project`]).
 
+mod cjs;
 mod project;
+mod prune;
 mod runner;
 mod wasm;
 
 use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
     env,
     ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -31,7 +27,7 @@ use std::{
 use anyhow::{Context as _, bail};
 
 const USAGE: &str = "\
-nsh-platform-miniprogram: run Native Shell apps in WeChat Mini Programs
+nsh-platform-miniprogram: run Native Shell apps (Rust-root and TSX) in WeChat Mini Programs
 
 Usage (through nsh, which finds this program on PATH):
   nsh package [APP] --target miniprogram [--out DIR] [--appid ID] [--allow-oversize]
@@ -45,7 +41,7 @@ Commands:
 Options:
   -o, --out DIR        Where `package` writes the project
       --appid ID       The Mini Program's AppID (default: nsh.json or touristappid)
-      --allow-oversize Warn instead of failing when the package exceeds WeChat's 2 MiB limit
+      --allow-oversize Warn instead of failing when a package exceeds WeChat's 2 MiB limit
   -v, --verbose        Show cargo's output
   -h, --help           Show this help
   -V, --version        Show the version";
@@ -156,43 +152,248 @@ fn nsh() -> OsString {
 
 fn package(app: &Path, out: &Path, options: &Options) -> anyhow::Result<()> {
     let config = project::AppConfig::read(app)?;
-    // NSH writes its generated workspace, with the app's root (`rust-app`).
-    let status = Command::new(nsh())
-        .arg("build")
-        .arg(app)
-        .arg("--out")
-        .arg(app.join(".nsh/miniprogram/build"))
+    let build_out = app.join(".nsh/miniprogram/build");
+    if build_out.exists() {
+        fs::remove_dir_all(&build_out)
+            .with_context(|| format!("clearing {}", build_out.display()))?;
+    }
+    let mut cmd = Command::new(nsh());
+    cmd.arg("build").arg(app).arg("--out").arg(&build_out);
+    if !config.is_rust_root {
+        cmd.args(["--release", "--split"]);
+    }
+    let status = cmd
         .status()
         .context("running nsh (set NSH or put nsh on PATH)")?;
     if !status.success() {
         bail!("nsh build failed");
     }
-    let rust_app = [
-        app.join(".nsh/rust-describe/rust-app"),
-        app.join(".nsh/rust/rust-app"),
+
+    let runner_dir = app.join(".nsh/miniprogram/runner");
+    let assets = build_out.join("assets");
+    let assets_dir = assets.is_dir().then_some(assets.as_path());
+
+    if config.is_rust_root {
+        let rust_app = [
+            app.join(".nsh/rust-describe/rust-app"),
+            app.join(".nsh/rust/rust-app"),
+        ]
+        .into_iter()
+        .find(|dir| dir.join("Cargo.toml").is_file())
+        .with_context(|| {
+            format!(
+                "{} declares \"root\" but no generated rust-app crate was found under \
+                 .nsh/rust-describe/rust-app or .nsh/rust/rust-app",
+                app.display()
+            )
+        })?;
+        runner::write_rust(&runner_dir, &rust_app)?;
+        let module = runner::build(&runner_dir, options.verbose)?;
+        let wasm_bytes = fs::read(&module)?;
+        wasm::check(&wasm::imports(&wasm_bytes)?)?;
+        project::write_rust(
+            out,
+            &config,
+            &module,
+            assets_dir,
+            options.appid.as_deref(),
+            options.allow_oversize,
+        )?;
+        return Ok(());
+    }
+
+    // Compile any bare external specifiers that `nsh.json` explicitly maps via
+    // `resolve.alias` (for instance when a Rust UI-set nshm shadows
+    // `resolve.alias` during `nsh build`).
+    let aliases = compile_shadowed_aliases(app, &build_out, &config)?;
+
+    // Statically discover only the `nsh/base` parts and optional features used
+    // across `bundle.js`, split chunks, and compiled alias shims.
+    let plan = prune::Plan::for_tsx_build(&build_out, &aliases.esm_sources, &config.features)?;
+    match &plan.parts {
+        Some(parts) if parts.is_empty() => println!("• nsh/base parts: none (minimal)"),
+        Some(parts) => println!("• nsh/base parts: {}", parts.join(", ")),
+        None => println!("• nsh/base parts: all (full registry)"),
+    }
+
+    // Rewrite ESM bundle + split chunks to CommonJS, extract i18n, and build
+    // the pruned host-JS (`feature = "browser"`) WebAssembly runner.
+    let bundle = cjs::transform_bundle_dir(&build_out, &aliases.cjs)?;
+    let ws_manifest = [
+        app.join(".nsh/rust-describe/Cargo.toml"),
+        app.join(".nsh/rust/Cargo.toml"),
     ]
     .into_iter()
-    .find(|dir| dir.join("Cargo.toml").is_file())
-    .with_context(|| {
-        format!(
-            "{} is not a Rust app: this platform runs apps whose root is a Rust component \
-             (nsh.json \"rust\" and \"root\") so far; see the README's \"Status\"",
-            app.display()
-        )
-    })?;
-    let runner = app.join(".nsh/miniprogram/runner");
-    runner::write(&runner, &rust_app)?;
-    let module = runner::build(&runner, options.verbose)?;
-    wasm::check(&wasm::imports(&std::fs::read(&module)?)?)?;
-    let assets = app.join(".nsh/miniprogram/build/assets");
-    project::write(
+    .find(|p| p.is_file());
+    runner::write_tsx(&runner_dir, ws_manifest.as_deref(), &plan)?;
+    let module = runner::build(&runner_dir, options.verbose)?;
+    let wasm_bytes = fs::read(&module)?;
+    wasm::check(&wasm::imports(&wasm_bytes)?)?;
+    wasm::check_tsx_exports(&wasm::exports(&wasm_bytes)?)?;
+    let capabilities = fs::read_to_string(build_out.join("capabilities.json")).ok();
+    project::write_tsx(
         out,
         &config,
         &module,
-        assets.is_dir().then_some(assets.as_path()),
+        &bundle,
+        capabilities.as_deref(),
+        assets_dir,
         options.appid.as_deref(),
         options.allow_oversize,
-    )
+    )?;
+    Ok(())
+}
+
+struct CompiledAliases {
+    /// Specifier -> `(filename_in_nsh_aliases, cjs_code)`.
+    cjs: BTreeMap<String, (String, String)>,
+    /// Compiled ESM bundles fed into [`prune::Plan::for_tsx_build`].
+    esm_sources: Vec<(String, String)>,
+}
+
+/// Resolves a local `resolve.alias` target path (explicit file, extensionless
+/// `.ts`/`.tsx`/`.mts`/`.js`/`.jsx`/`.mjs`, or directory `index.*`).
+fn resolve_alias_target(app: &Path, target_rel: &str) -> Option<PathBuf> {
+    let base = app.join(target_rel);
+    if base.is_file() {
+        return Some(base);
+    }
+    const EXTS: &[&str] = &["ts", "tsx", "mts", "js", "jsx", "mjs"];
+    if base.is_dir() {
+        for ext in EXTS {
+            let candidate = base.join(format!("index.{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        return None;
+    }
+    for ext in EXTS {
+        let mut candidate = base.as_os_str().to_os_string();
+        candidate.push(".");
+        candidate.push(ext);
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Compiles local `resolve.alias` targets for bare external specifiers that
+/// survived `nsh build` (e.g. a third-party Rust UI-set nshm shadowed by a
+/// transitive dependency) using an isolated `nsh build --release` with no nshm
+/// dependencies.
+fn compile_shadowed_aliases(
+    app: &Path,
+    build_out: &Path,
+    config: &project::AppConfig,
+) -> anyhow::Result<CompiledAliases> {
+    let aliases_root = app.join(".nsh/miniprogram/aliases");
+    if aliases_root.exists() {
+        let _ = fs::remove_dir_all(&aliases_root);
+    }
+
+    let mut queue: VecDeque<String> = cjs::unknown_external_specifiers(build_out)?
+        .into_iter()
+        .collect();
+    let mut seen: BTreeSet<String> = queue.iter().cloned().collect();
+    let mut built_esm: BTreeMap<String, (String, String)> = BTreeMap::new();
+
+    let mut resolved_aliases = serde_json::Map::new();
+    for (k, v) in &config.resolve_aliases {
+        let resolved = resolve_alias_target(app, v).unwrap_or_else(|| app.join(v));
+        let abs = resolved.canonicalize().unwrap_or(resolved);
+        resolved_aliases.insert(
+            k.clone(),
+            serde_json::Value::String(abs.to_string_lossy().into_owned()),
+        );
+    }
+
+    while let Some(spec) = queue.pop_front() {
+        let Some(target_rel) = config.resolve_aliases.get(&spec) else {
+            continue;
+        };
+        let target_path = resolve_alias_target(app, target_rel).with_context(|| {
+            format!("resolve.alias `{spec}` points to `{target_rel}`, which does not exist")
+        })?;
+        let target_abs = target_path
+            .canonicalize()
+            .with_context(|| format!("resolving alias `{spec}` -> {}", target_path.display()))?;
+        let filename = cjs::sanitize_alias_filename(&spec);
+        let work_dir = aliases_root.join(filename.trim_end_matches(".js"));
+        let out_dir = work_dir.join("out");
+        fs::create_dir_all(&work_dir)?;
+
+        let alias_manifest = serde_json::json!({
+            "name": "alias",
+            "id": format!("{}.alias.{}", config.id, filename.trim_end_matches(".js")),
+            "entry": "entry.ts",
+            "resolve": { "alias": resolved_aliases },
+        });
+        fs::write(
+            work_dir.join("nsh.json"),
+            serde_json::to_string_pretty(&alias_manifest)?,
+        )?;
+        let target_lit = serde_json::to_string(&target_abs.to_string_lossy())?;
+        let mut entry_src = format!("export * from {target_lit};\n");
+        if cjs::has_default_export(&target_abs)? {
+            entry_src.push_str(&format!("export {{ default }} from {target_lit};\n"));
+        }
+        fs::write(work_dir.join("entry.ts"), entry_src)?;
+
+        let status = Command::new(nsh())
+            .arg("build")
+            .arg(&work_dir)
+            .arg("--out")
+            .arg(&out_dir)
+            .arg("--release")
+            .status()
+            .with_context(|| format!("building shadowed alias `{spec}` via nsh build"))?;
+        if !status.success() {
+            bail!("nsh build failed while compiling aliased module `{spec}` ({target_rel})");
+        }
+        let built_src = fs::read_to_string(out_dir.join("bundle.js"))
+            .with_context(|| format!("reading compiled alias bundle for `{spec}`"))?;
+
+        // Enqueue any further bare specifiers imported by this alias that also
+        // appear in `resolve.alias`.
+        for dep in cjs::static_imports(&filename, &built_src)? {
+            if !dep.starts_with("./")
+                && !dep.starts_with("../")
+                && cjs::builtin_facade_path(&dep).is_none()
+                && config.resolve_aliases.contains_key(&dep)
+                && seen.insert(dep.clone())
+            {
+                queue.push_back(dep);
+            }
+        }
+        built_esm.insert(spec, (filename, built_src));
+    }
+
+    let mut compiled = BTreeMap::new();
+    let mut esm_sources = Vec::with_capacity(built_esm.len());
+    for (spec, (filename, built_src)) in &built_esm {
+        esm_sources.push((format!("alias:{filename}"), built_src.clone()));
+        let pkg_path = format!("nsh/aliases/{filename}");
+        let tx = cjs::transform_alias_module(filename, built_src, |dep| {
+            if let Some(facade) = cjs::builtin_facade_path(dep) {
+                Ok(cjs::relative_require(&pkg_path, facade))
+            } else if let Some((other_file, _)) = built_esm.get(dep) {
+                Ok(cjs::relative_require(
+                    &pkg_path,
+                    &format!("nsh/aliases/{other_file}"),
+                ))
+            } else {
+                bail!("aliased module `{spec}` imports unsupported specifier `{dep}`")
+            }
+        })?;
+        compiled.insert(spec.clone(), (filename.clone(), tx.code));
+    }
+    Ok(CompiledAliases {
+        cjs: compiled,
+        esm_sources,
+    })
 }
 
 /// Opens the project in WeChat DevTools when its command line is there.
