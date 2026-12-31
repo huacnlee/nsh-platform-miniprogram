@@ -46,6 +46,8 @@ nsh run --target miniprogram                        # 构建并在微信开发�
 }
 ```
 
+> 注：`nsh 0.12.0` 读取这些配置时会打印 ``unknown key `miniprogram`, ignored``；平台 CLI 仍会正常读取并生效。
+
 `--target miniprogram` 时，`nsh` 在应用的 `.nsh/platforms/miniprogram` 中构建平台的二进制 `nsh-platform-miniprogram`
 并运行它。应用本身不链接这个平台，原来是 TSX 还是 Rust 应用都不变。生成的项目用
 [微信开发者工具](https://developers.weixin.qq.com/miniprogram/dev/devtools/download.html)（`brew install --cask
@@ -85,13 +87,15 @@ src/cli/（nshm 的二进制 nsh-platform-miniprogram）
 
 - 支持用 **Rust** 编写的应用（`nsh.json` 的 `"rust"` 和 `"root"`）。TSX 应用需要 QuickJS，本平台暂未把它构建到 WebAssembly。
 - 已支持：视图（背景、圆角、边框、不透明度、裁剪、阴影、渐变、滤镜、背景模糊、变换、样式过渡和关键帧动画），
-  文本（各 span 保留自己的字体、字号、字重、颜色、装饰线和字距，共用基线；行内视图），URL 图片和应用自带的图片，视频（`<video>`），canvas（在逻辑层绘制，
-  以图片显示），滚动视图（以及由应用滚动），文本输入（单行和多行：输入、提交、焦点），点击（`onPress`、
-  `onPressIn` / `onPressOut`、`onLongPress`）和按下状态（`active:`），原生动画图（弹簧、时间曲线、跟随滚动偏移的值），
+  文本（各 span 保留自己的字体、字号、字重、颜色、装饰线和字距，共用基线；行内视图），URL 图片和应用自带的图片，
+  视频（`<video>`：支持 `autoplay`、`loop`、`muted`、`controls`、`fit`，以及通过 `VideoContext` 运行时控制 `play`/`pause` 与 `playbackRate`），
+  canvas（在逻辑层绘制，以图片显示），滚动视图（以及由应用滚动），文本输入（单行和多行：输入、提交、焦点；已关闭
+  `adjust-position`，避免微信自动顶起页面与 `keyboardFrame()` / `env(keyboard-inset-height)` 叠加，与 iOS、Android、HarmonyOS 行为一致），
+  点击（`onPress`、`onPressIn` / `onPressOut`、`onLongPress`）和按下状态（`active:`），原生动画图（弹簧、时间曲线、跟随滚动偏移的值），
   基于小程序页面的导航栈（小程序自己的导航栏、返回按钮和返回手势），显示在顶层页面之上的模态框和底部弹层，
   浅色和深色外观、安全区、软键盘高度、区域语言、前后台生命周期和窗口尺寸变化。
-- 尚未支持：应用自带的字体文件，点击以外的手势（拖动、捏合），下拉刷新，列表的吸顶单元格，canvas 上的图片，
-  基线以外对齐方式的行内视图，web view。
+- 尚未支持：应用自带的字体文件，视频 `volume` 音量调节（微信 `<video>` 无音量接口，仅支持静音 `muted`），点击以外的手势（拖动、捏合），
+  下拉刷新，列表的吸顶单元格，canvas 上的图片，基线以外对齐方式的行内视图，web view。
 
 欢迎为以上任何一项提交 PR。
 
@@ -103,7 +107,7 @@ src/cli/（nshm 的二进制 nsh-platform-miniprogram）
 
 | 应用 | 模块 | 压缩后 |
 |---|---|---|
-| `examples/counter` | 2.42 MB | 0.72 MB |
+| `examples/counter` | 3.19 MB | 0.93 MB |
 | NSH 的 `examples/gallery-rs` | 6.28 MB | 1.54 MB |
 
 主包超过 2 MiB 时 `package` 会报错（本地开发者工具调试可传入 `--allow-oversize` 降级为警告）。
@@ -111,8 +115,8 @@ src/cli/（nshm 的二进制 nsh-platform-miniprogram）
 ## 跟随 NSH
 
 本平台针对 NSH `0.12.0` 构建：挂载条目、文本引擎和事件是 NSH 的协议，会随每次发布扩展。本平台版本号与所支持的 NSH
-版本对齐；在 WebAssembly 中，NSH 的 crate 会从宿主导入几个函数（`nsh.now_ms`、`nsh.date_now_ms`、`nsh.local_offset`、
-`nsh_mp.parse_url`），新版 NSH 需要运行时未提供的导入时，`package` 会报错。
+版本对齐；在 WebAssembly 中，NSH 的 crate 会从宿主导入几个函数（`nsh.now_ms`、`nsh.date_now_ms`、`nsh.local_offset`），
+新版 NSH 需要运行时未提供的导入时，`package` 会报错。
 
 ## 开发
 

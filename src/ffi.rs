@@ -11,10 +11,9 @@
 //! `request_frame`, `schedule` (the next pump, in ms; -1 for none) and
 //! `report_error`.
 //!
-//! Imports, module `nsh_mp`: those, `measure_text`, `log`, and `parse_url`
-//! (backing `nsh-core`'s `url-host` feature). NSH's core asks for three more,
-//! module `nsh`: `now_ms` (a monotonic clock in ms), `date_now_ms`
-//! (`Date.now()`), and `local_offset` (seconds east of UTC).
+//! Imports, module `nsh_mp`: those, `measure_text` and `log`. NSH's core
+//! asks for three more, module `nsh`: `now_ms` (a monotonic clock in ms),
+//! `date_now_ms` (`Date.now()`), and `local_offset` (seconds east of UTC).
 
 use std::cell::RefCell;
 
@@ -39,15 +38,6 @@ unsafe extern "C" {
     fn js_measure_text(font: *const u8, font_len: usize, text: *const u8, text_len: usize) -> f64;
     #[link_name = "log"]
     fn js_log(level: u32, message: *const u8, len: usize);
-    #[link_name = "parse_url"]
-    fn js_parse_url(
-        input: *const u8,
-        input_len: usize,
-        base: *const u8,
-        base_len: usize,
-        out: *mut u8,
-        out_len: usize,
-    ) -> usize;
 }
 
 /// Measures with the logic layer's canvas (`measure_text`).
@@ -163,48 +153,6 @@ pub unsafe extern "C" fn nsh_mp_free(ptr: *mut u8, len: usize) {
     drop(unsafe { Vec::from_raw_parts(ptr, 0, len.max(1)) });
 }
 
-/// Host URL parser backing `nsh-core`'s `url-host` feature via JS `new URL(...)`.
-fn parse_url(input: &str, base: Option<&str>) -> Result<String, String> {
-    let (base_ptr, base_len) = match base {
-        Some("") => return Err("invalid base URL".into()),
-        Some(base) => (base.as_ptr(), base.len()),
-        None => (std::ptr::null(), 0),
-    };
-    let mut buf = vec![
-        0u8;
-        input
-            .len()
-            .saturating_add(base_len)
-            .saturating_add(33)
-            .max(256)
-    ];
-    loop {
-        // SAFETY: `input` and `base` stay live for the synchronous JS call;
-        // JS writes `[status_byte, utf8_bytes...]` only if `total <= buf.len()`.
-        let len = unsafe {
-            js_parse_url(
-                input.as_ptr(),
-                input.len(),
-                base_ptr,
-                base_len,
-                buf.as_mut_ptr(),
-                buf.len(),
-            )
-        };
-        if len == 0 {
-            return Err("invalid URL".into());
-        }
-        if len <= buf.len() {
-            let tag = buf[0];
-            let text = std::str::from_utf8(&buf[1..len])
-                .map(str::to_owned)
-                .unwrap_or_else(|_| "invalid URL".into());
-            return if tag == 0 { Ok(text) } else { Err(text) };
-        }
-        buf.resize(len, 0);
-    }
-}
-
 fn init_logging() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
@@ -213,7 +161,6 @@ fn init_logging() {
         std::panic::set_hook(Box::new(|info| {
             report_error(&format!("nsh panicked: {info}"))
         }));
-        nsh_core::url_host::set_parser(parse_url);
     });
 }
 

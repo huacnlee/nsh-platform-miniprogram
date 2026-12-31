@@ -16,7 +16,6 @@ pub(crate) const PROVIDED: &[(&str, &str)] = &[
     ("nsh_mp", "report_error"),
     ("nsh_mp", "measure_text"),
     ("nsh_mp", "log"),
-    ("nsh_mp", "parse_url"),
 ];
 
 fn leb(bytes: &[u8], at: &mut usize) -> anyhow::Result<u32> {

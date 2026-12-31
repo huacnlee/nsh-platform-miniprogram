@@ -97,3 +97,28 @@ test('the counter renders and counts taps', { skip: !project && 'NSH_MP_PROJECT 
   app.stop()
   for (const t of timers) clearTimeout(t)
 })
+
+test('counter p_safe_area uses page-relative insets below the navigation bar', { skip: !project && 'NSH_MP_PROJECT is not set' }, async () => {
+  const { start, safeAreaOf } = require(path.join(project, 'nsh/nsh-mp.js'))
+  const page = fakePage()
+  const timers = new Set()
+  const safeArea = safeAreaOf({
+    windowWidth: 390,
+    windowHeight: 753,
+    screenHeight: 844,
+    screenTop: 91,
+    safeArea: { top: 47, bottom: 810, left: 0, right: 390 },
+  })
+  assert.deepEqual(safeArea, [0, 0, 34, 0])
+  const h = host(timers)
+  h.device = () => ({ width: 390, height: 753, pixelRatio: 3, dark: false, safeArea })
+  const app = await start(page, h)
+  await settle()
+  // App root -> flex_1 wrapper -> p_safe_area wrapper -> centered content view.
+  const padded = page.data.root.c[0]?.c[0]?.c[0]
+  assert.ok(padded, JSON.stringify(page.data.root))
+  assert.equal(padded.f[1], 0, `expected y = 0 below nav bar, got ${JSON.stringify(padded.f)}`)
+  assert.equal(padded.f[3], 719, `expected height 753 - 34 = 719, got ${JSON.stringify(padded.f)}`)
+  app.stop()
+  for (const t of timers) clearTimeout(t)
+})

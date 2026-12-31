@@ -17,17 +17,32 @@ const canvases = require('./canvas.js')
 /** The module the runner builds, in the package (brotli-compressed). */
 const WASM_PATH = '/nsh/app.wasm.br'
 
-/** Computes safe-area insets `[top, right, bottom, left]` from `wx.getWindowInfo()`. */
+/**
+ * Computes safe-area insets `[top, right, bottom, left]` in page coordinates
+ * from `wx.getWindowInfo()`.
+ *
+ * WeChat reports `safeArea` in screen coordinates while the page starts at
+ * `screenTop` (below the native navigation bar, or `screenHeight - windowHeight`
+ * when `screenTop` is omitted).
+ */
 function safeAreaOf(info) {
   if (!info || !info.safeArea) return [0, 0, 0, 0]
   const sa = info.safeArea
   const w = info.windowWidth || 0
   const h = info.windowHeight || 0
+  const offset =
+    typeof info.screenTop === 'number'
+      ? info.screenTop
+      : Math.max(0, (info.screenHeight || h) - h)
+  const top = sa.top != null ? sa.top : offset
+  const bottom = sa.bottom != null ? sa.bottom : offset + h
+  const left = sa.left != null ? sa.left : 0
+  const right = sa.right != null ? sa.right : w
   return [
-    Math.max(0, sa.top || 0),
-    Math.max(0, w - (sa.right != null ? sa.right : w)),
-    Math.max(0, h - (sa.bottom != null ? sa.bottom : h)),
-    Math.max(0, sa.left || 0),
+    Math.max(0, top - offset),
+    Math.max(0, w - right),
+    Math.max(0, offset + h - bottom),
+    Math.max(0, left),
   ]
 }
 
@@ -234,24 +249,6 @@ function start(page, host = wxHost(), path = WASM_PATH) {
       report_error: (ptr, len) => host.error(read(ptr, len)),
       measure_text: (fp, fl, tp, tl) => host.measure(read(fp, fl), read(tp, tl)),
       log: (level, ptr, len) => host.log(level, read(ptr, len)),
-      parse_url(ip, il, bp, bl, outPtr, cap) {
-        let tag = 0
-        let text
-        try {
-          text = (bl ? new URL(read(ip, il), read(bp, bl)) : new URL(read(ip, il))).href
-        } catch (error) {
-          tag = 1
-          text = (error && typeof error.message === 'string' && error.message) || 'invalid URL'
-        }
-        const bytes = utf8Encode(text)
-        const total = bytes.length + 1
-        if (total <= cap) {
-          const out = new Uint8Array(exports.memory.buffer, outPtr >>> 0, cap >>> 0)
-          out[0] = tag
-          out.set(bytes, 1)
-        }
-        return total
-      },
     },
   }
   const withString = (text, f) => {
@@ -394,4 +391,4 @@ function start(page, host = wxHost(), path = WASM_PATH) {
 let current = null
 const running = () => current
 
-module.exports = { start, running, osOf, utf8Decode, utf8Encode }
+module.exports = { start, running, osOf, safeAreaOf, utf8Decode, utf8Encode }

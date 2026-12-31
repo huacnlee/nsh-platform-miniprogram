@@ -10,9 +10,68 @@ Component({
   options: { addGlobalClass: false },
   // `page`: the root of a pushed screen's page, at the page's origin.
   properties: { node: Object, page: Boolean },
+  lifetimes: {
+    ready() {
+      this._videoReady = true
+      const node = this.data && this.data.node
+      if (node && node.k === 'video' && node.vd) this.syncVideo(node.vd, true)
+    },
+    detached() {
+      this._videoReady = false
+      this._videoState = null
+      this._videoCtx = null
+      this._videoCtxId = null
+    },
+  },
+  observers: {
+    'node.vd'(vd) {
+      if (this._videoReady) this.syncVideo(vd, false)
+    },
+  },
   methods: {
     send(detail) {
       this.triggerEvent('nsh', detail, { bubbles: true, composed: true })
+    },
+    syncVideo(vd, initial) {
+      const node = this.data && this.data.node
+      if (!node || node.k !== 'video' || !vd) {
+        this._videoState = null
+        return
+      }
+      /* global wx */
+      if (typeof wx === 'undefined' || typeof wx.createVideoContext !== 'function') return
+      const id = `nsh-v-${node.id}`
+      if (!this._videoCtx || this._videoCtxId !== id) {
+        this._videoCtx = wx.createVideoContext(id, this)
+        this._videoCtxId = id
+      }
+      const ctx = this._videoCtx
+      const src = vd.src || ''
+      const paused = typeof vd.paused === 'boolean' ? vd.paused : !vd.autoplay
+      const rate = typeof vd.rate === 'number' && vd.rate > 0 ? vd.rate : 1
+      const prev = this._videoState
+      this._videoState = { src, paused, rate }
+      if (initial) {
+        if (rate !== 1 && typeof ctx.playbackRate === 'function') ctx.playbackRate(rate)
+        return
+      }
+      if (!prev || prev.src !== src) {
+        if (rate !== 1 && typeof ctx.playbackRate === 'function') ctx.playbackRate(rate)
+        if (paused) {
+          if (prev && typeof ctx.pause === 'function') ctx.pause()
+        } else if (typeof ctx.play === 'function') {
+          ctx.play()
+        }
+        return
+      }
+      if (prev.rate !== rate && typeof ctx.playbackRate === 'function') ctx.playbackRate(rate)
+      if (prev.paused !== paused) {
+        if (paused) {
+          if (typeof ctx.pause === 'function') ctx.pause()
+        } else if (typeof ctx.play === 'function') {
+          ctx.play()
+        }
+      }
     },
     onTap() {
       this.send({ kind: 'onPress', id: this.data.node.id })

@@ -16,7 +16,7 @@
 //! | `sc` | id, horizontal | a scroll view's axis |
 //! | `ss` | id, width, height | a scroll view's content size |
 //! | `im` | id, src, mode | an image's source (`null`: none) and WeChat `mode` |
-//! | `vd` | id, video | a video's `{ src, poster, autoplay, loop, muted, volume, rate, controls, fit }` |
+//! | `vd` | id, video | a video's `{ src, poster, autoplay, paused, loop, muted, rate, controls, fit }` |
 //! | `cv` | id, ops | what a canvas draws ([`crate::canvas`]) |
 //! | `scr` | id, config | a screen's `{ title, header, preventBack }`: each screen pushed over a stack's first is a page of the Mini Program |
 //!
@@ -134,9 +134,9 @@ pub fn item(item: &MountItem) -> Option<Value> {
                 "src": video.source.as_deref().map(image_src),
                 "poster": video.poster.as_deref().map(image_src),
                 "autoplay": !video.paused,
+                "paused": video.paused,
                 "loop": video.repeat,
                 "muted": video.muted,
-                "volume": round(video.volume),
                 "rate": round(video.rate),
                 "controls": video.controls,
                 "fit": fit,
@@ -401,6 +401,8 @@ mod tests {
         let video = nsh_core::VideoProps {
             source: Some("https://cdn.example.com/v.mp4".into()),
             muted: true,
+            paused: true,
+            rate: 1.5,
             ..Default::default()
         };
         let op = item(&MountItem::NativeProps {
@@ -411,8 +413,11 @@ mod tests {
         assert_eq!(op[0], "vd");
         assert_eq!(op[1], 9);
         assert_eq!(op[2]["src"], "https://cdn.example.com/v.mp4");
-        assert_eq!(op[2]["autoplay"], true);
+        assert_eq!(op[2]["autoplay"], false);
+        assert_eq!(op[2]["paused"], true);
         assert_eq!(op[2]["loop"], false);
         assert_eq!(op[2]["muted"], true);
+        assert_eq!(op[2]["rate"], 1.5);
+        assert!(op[2].get("volume").is_none());
     }
 }

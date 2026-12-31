@@ -1,5 +1,4 @@
-// Minimal standards helpers for WeChat Mini Program's JavaScript runtime:
-// UTF-8 encoding/decoding and a pure-JS `URL` polyfill backing `nsh_mp.parse_url`.
+// Minimal UTF-8 helpers for WeChat Mini Program's JavaScript runtime.
 
 'use strict'
 
@@ -73,83 +72,4 @@ function utf8Decode(input) {
   return out
 }
 
-function normalizePath(path) {
-  const parts = path.split('/')
-  const stack = []
-  for (const part of parts) {
-    if (part === '' || part === '.') continue
-    if (part === '..') stack.pop()
-    else stack.push(part)
-  }
-  const trailing = path.endsWith('/') && stack.length > 0 ? '/' : ''
-  return '/' + stack.join('/') + trailing
-}
-
-const URL_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):(?:\/\/([^/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/
-
-class PolyfillURL {
-  constructor(input, base) {
-    const raw = String(input)
-    let match = URL_RE.exec(raw)
-    if (!match) {
-      if (base === undefined) throw new TypeError(`Invalid URL: ${raw}`)
-      const baseUrl = base instanceof PolyfillURL ? base : new PolyfillURL(base)
-      if (raw.startsWith('//')) {
-        match = URL_RE.exec(`${baseUrl.protocol}${raw}`)
-      } else if (raw.startsWith('/')) {
-        match = URL_RE.exec(`${baseUrl.protocol}//${baseUrl.host}${raw}`)
-      } else if (raw.startsWith('?')) {
-        match = URL_RE.exec(`${baseUrl.protocol}//${baseUrl.host}${baseUrl.pathname}${raw}`)
-      } else if (raw.startsWith('#')) {
-        match = URL_RE.exec(`${baseUrl.protocol}//${baseUrl.host}${baseUrl.pathname}${baseUrl.search}${raw}`)
-      } else {
-        const dir = baseUrl.pathname.slice(0, baseUrl.pathname.lastIndexOf('/') + 1)
-        match = URL_RE.exec(`${baseUrl.protocol}//${baseUrl.host}${dir}${raw}`)
-      }
-      if (!match) throw new TypeError(`Invalid URL: ${raw}`)
-    }
-    this.protocol = `${match[1].toLowerCase()}:`
-    const authority = match[2] || ''
-    const at = authority.lastIndexOf('@')
-    const hostPort = at >= 0 ? authority.slice(at + 1) : authority
-    const creds = at >= 0 ? authority.slice(0, at) : ''
-    const colonCreds = creds.indexOf(':')
-    this.username = colonCreds >= 0 ? creds.slice(0, colonCreds) : creds
-    this.password = colonCreds >= 0 ? creds.slice(colonCreds + 1) : ''
-    const colonHost = hostPort.lastIndexOf(':')
-    if (colonHost >= 0 && !hostPort.endsWith(']')) {
-      this.hostname = hostPort.slice(0, colonHost)
-      this.port = hostPort.slice(colonHost + 1)
-    } else {
-      this.hostname = hostPort
-      this.port = ''
-    }
-    this.host = this.port ? `${this.hostname}:${this.port}` : this.hostname
-    this.origin = this.host ? `${this.protocol}//${this.host}` : 'null'
-    const hasAuthority = match[2] !== undefined
-    const rawPath = match[3] || (hasAuthority ? '/' : '')
-    this.pathname = hasAuthority ? normalizePath(rawPath) : rawPath
-    this.search = match[4] || ''
-    this.hash = match[5] || ''
-  }
-  get href() {
-    const auth = this.username ? `${this.username}${this.password ? ':' + this.password : ''}@` : ''
-    const authority = this.host || this.protocol === 'file:' ? `//${auth}${this.host}` : ''
-    return `${this.protocol}${authority}${this.pathname}${this.search}${this.hash}`
-  }
-  toString() {
-    return this.href
-  }
-  toJSON() {
-    return this.href
-  }
-}
-
-function installPolyfills(target = globalThis) {
-  if (typeof target.URL === 'undefined') target.URL = PolyfillURL
-  return target
-}
-
-installPolyfills(globalThis)
-
-module.exports = { installPolyfills, utf8Encode, utf8Decode, PolyfillURL }
+module.exports = { utf8Encode, utf8Decode }

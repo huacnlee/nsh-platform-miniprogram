@@ -49,6 +49,8 @@ Optional WeChat settings live under `"miniprogram"` in `nsh.json`:
 }
 ```
 
+> Note: `nsh 0.12.0` prints ``unknown key `miniprogram`, ignored`` when reading these settings; the platform CLI still reads and applies them.
+
 For `--target miniprogram`, `nsh` builds the platform's binary `nsh-platform-miniprogram` in the app's
 `.nsh/platforms/miniprogram` and runs it. The app is not linked with the platform: it stays a TSX or Rust app as it
 was. The project it writes opens in
@@ -92,14 +94,18 @@ measured them.
   build for WebAssembly yet.
 - Shown: views (background, corners, borders, opacity, clipping, shadows, gradients, filters, the backdrop's blur,
   transforms, style transitions and keyframes), text (spans of their own font, size, weight, color, decoration and
-  spacing on a shared baseline, inline views), images by URL and the app's own, videos (`<video>`), canvases (drawn in the logic layer and shown as pictures), scroll views
-  (and scrolling them from the app), text inputs (single and multiline: typing, submit, focus), taps (`onPress`,
+  spacing on a shared baseline, inline views), images by URL and the app's own, videos (`<video>`: `autoplay`, `loop`,
+  `muted`, `controls`, `fit`, plus runtime `play`/`pause` and `playbackRate` via `VideoContext`), canvases (drawn in
+  the logic layer and shown as pictures), scroll views (and scrolling them from the app), text inputs (single and
+  multiline: typing, submit, focus; `adjust-position` is disabled so WeChat does not shift the page on top of NSH's
+  `keyboardFrame()` / `env(keyboard-inset-height)`, matching iOS, Android, and HarmonyOS), taps (`onPress`,
   `onPressIn` / `onPressOut`, `onLongPress`) and press states (`active:`), the native animation graph (springs,
   timings, values that follow scroll offsets), navigation stacks on the Mini Program's own pages (its navigation
   bar, back button and back gesture), modals and sheets over the top page, light and dark appearance, safe areas,
   software keyboard height, locale, foreground/background lifecycle, window resizes.
-- Not yet: the app's font files, gestures beyond taps (drags, pinches), pull to refresh, sticky list cells, images on
-  canvases, inline views aligned other than on the baseline, web views.
+- Not yet: the app's font files, video `volume` control (WeChat `<video>` has no volume API; only `muted` is
+  supported), gestures beyond taps (drags, pinches), pull to refresh, sticky list cells, images on canvases, inline
+  views aligned other than on the baseline, web views.
 
 Pull requests for any of these are welcome.
 
@@ -111,7 +117,7 @@ registry) and ships brotli-compressed (`app.wasm.br`, loaded by `WXWebAssembly` 
 
 | App | Module | Compressed |
 |---|---|---|
-| `examples/counter` | 2.42 MB | 0.72 MB |
+| `examples/counter` | 3.19 MB | 0.93 MB |
 | NSH's `examples/gallery-rs` | 6.28 MB | 1.54 MB |
 
 `package` fails when the main package passes 2 MiB (`--allow-oversize` downgrades it to a warning for local DevTools debugging).
@@ -120,8 +126,8 @@ registry) and ships brotli-compressed (`app.wasm.br`, loaded by `WXWebAssembly` 
 
 The platform is built against NSH `0.12.0`: mount items, the text engine and events are NSH's protocol and grow
 with each release. Each release of this platform aligns its version with the NSH release it supports; on WebAssembly
-NSH's crates import a few functions from their host (`nsh.now_ms`, `nsh.date_now_ms`, `nsh.local_offset`,
-`nsh_mp.parse_url`), and `package` fails when a newer NSH asks for one the runtime does not provide.
+NSH's crates import a few functions from their host (`nsh.now_ms`, `nsh.date_now_ms`, `nsh.local_offset`),
+and `package` fails when a newer NSH asks for one the runtime does not provide.
 
 ## Development
 
