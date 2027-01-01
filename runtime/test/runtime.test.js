@@ -139,6 +139,27 @@ test('nsh-node drives video play, pause, and playbackRate via VideoContext', () 
       ['play', 'nsh-v-7'],
     ])
 
+    // Source switch with the same non-default rate still re-applies rate for the new source.
+    instance.data.node.vd = { src: 'https://example.com/c.mp4', autoplay: true, paused: false, rate: 1.5 }
+    spec.observers['node.vd'].call(instance, instance.data.node.vd)
+    assert.deepEqual(calls.slice(7), [
+      ['rate', 'nsh-v-7', 1.5],
+      ['play', 'nsh-v-7'],
+    ])
+
+    // Source switch back to rate 1 explicitly resets playbackRate(1) so the previous speed does not stick.
+    instance.data.node.vd = { src: 'https://example.com/d.mp4', autoplay: true, paused: false, rate: 1 }
+    spec.observers['node.vd'].call(instance, instance.data.node.vd)
+    assert.deepEqual(calls.slice(9), [
+      ['rate', 'nsh-v-7', 1],
+      ['play', 'nsh-v-7'],
+    ])
+
+    // Source switch while already at default rate 1 omits redundant playbackRate(1).
+    instance.data.node.vd = { src: 'https://example.com/e.mp4', autoplay: true, paused: false, rate: 1 }
+    spec.observers['node.vd'].call(instance, instance.data.node.vd)
+    assert.deepEqual(calls.slice(11), [['play', 'nsh-v-7']])
+
     spec.lifetimes.detached.call(instance)
   } finally {
     if (prevComponent === undefined) delete global.Component

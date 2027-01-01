@@ -56,7 +56,9 @@ Component({
         return
       }
       if (!prev || prev.src !== src) {
-        if (rate !== 1 && typeof ctx.playbackRate === 'function') ctx.playbackRate(rate)
+        if ((rate !== 1 || (prev && prev.rate !== rate)) && typeof ctx.playbackRate === 'function') {
+          ctx.playbackRate(rate)
+        }
         if (paused) {
           if (prev && typeof ctx.pause === 'function') ctx.pause()
         } else if (typeof ctx.play === 'function') {
