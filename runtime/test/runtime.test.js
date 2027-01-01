@@ -9,6 +9,7 @@ const { safeAreaOf } = require('../nsh/nsh-mp.js')
 
 const NODE_JS = path.join(__dirname, '../components/nsh-node/index.js')
 const NODE_WXML = path.join(__dirname, '../components/nsh-node/index.wxml')
+const NODE_WXSS = path.join(__dirname, '../components/nsh-node/index.wxss')
 
 test('safeAreaOf converts screen coordinates into page coordinates with a navigation bar', () => {
   // iPhone with native navigation bar (`screenTop` reported by WeChat).
@@ -155,4 +156,56 @@ test('nsh-node template sets stable video id and disables adjust-position on inp
   const input = wxml.match(/<input[\s\S]*?\/>/)
   assert.ok(textarea && textarea[0].includes('adjust-position="{{false}}"'))
   assert.ok(input && input[0].includes('adjust-position="{{false}}"'))
+})
+
+test('nsh-node renders border overlays over container children and inline on leaf media', () => {
+  const wxml = fs.readFileSync(NODE_WXML, 'utf8')
+  const wxss = fs.readFileSync(NODE_WXSS, 'utf8')
+
+  const overlayTag = '<view wx:if="{{node.bd}}" class="bd" style="{{node.bd}}" />'
+  const overlayCount = wxml.split(overlayTag).length - 1
+  assert.equal(overlayCount, 3, 'scroll, input, and default view branches render a border overlay')
+
+  // Scroll branch wraps <scroll-view> so the overlay stays fixed over the viewport.
+  const scrollBlock = wxml.slice(0, wxml.indexOf('<image\n  wx:elif="{{node.k === \'image\'}}"'))
+  assert.match(scrollBlock, /<view[\s\S]*?wx:if="\{\{node\.k === 'scroll'\}\}"[\s\S]*?<scroll-view[\s\S]*?<\/scroll-view>[\s\S]*?<view wx:if="\{\{node\.bd\}\}" class="bd" style="\{\{node\.bd\}\}" \/>[\s\S]*?<\/view>/)
+  assert.equal(scrollBlock.includes('{{node.bd || \'\'}}'), false)
+
+  // Input and default view branches render the border overlay after <nsh-node> children.
+  const inputStart = wxml.indexOf('wx:elif="{{node.k === \'input\'}}"')
+  const defaultStart = wxml.indexOf('wx:else\n  class="n"')
+  const inputBlock = wxml.slice(inputStart, defaultStart)
+  const defaultBlock = wxml.slice(defaultStart)
+  for (const [name, block] of [
+    ['input', inputBlock],
+    ['view', defaultBlock],
+  ]) {
+    const childIdx = block.lastIndexOf('<nsh-node ')
+    const overlayIdx = block.indexOf(overlayTag)
+    assert.ok(childIdx >= 0 && overlayIdx > childIdx, `${name} overlay must come after children`)
+  }
+
+  // Leaf media elements apply node.bd inline since they cannot hold WXML children.
+  const imageTag = wxml.match(/<image\s+wx:elif="\{\{node\.k === 'image'\}\}"[\s\S]*?\/>/)
+  const videoTag = wxml.match(/<video\s+wx:elif="\{\{node\.k === 'video'\}\}"[\s\S]*?\/>/)
+  assert.ok(imageTag && imageTag[0].includes("{{node.s}}{{node.bd || ''}}{{node.a || ''}}"))
+  assert.ok(videoTag && videoTag[0].includes("{{node.s}}{{node.bd || ''}}{{node.a || ''}}"))
+
+  // Border overlay CSS keeps border-box sizing, inherits radius, and never blocks pointer events.
+  const bdRule = wxss.match(/\.bd\s*\{[\s\S]*?\}/)
+  assert.ok(bdRule, 'expected .bd rule in index.wxss')
+  for (const prop of [
+    'position: absolute;',
+    'left: 0;',
+    'top: 0;',
+    'width: 100%;',
+    'height: 100%;',
+    'box-sizing: border-box;',
+    'border-radius: inherit;',
+    'pointer-events: none;',
+  ]) {
+    assert.ok(bdRule[0].includes(prop), `missing ${prop} in .bd rule`)
+  }
+  const svRule = wxss.match(/\.sv\s*\{[\s\S]*?\}/)
+  assert.ok(svRule && svRule[0].includes('border-radius: inherit;'))
 })

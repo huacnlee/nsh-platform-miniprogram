@@ -10,7 +10,7 @@
 //! | `r` | id | detach a view, keeping it |
 //! | `d` | id | destroy a view |
 //! | `f` | id, x, y, width, height | the frame, in the parent (px) |
-//! | `s` | id, css | the view's decoration as inline CSS |
+//! | `s` | id, css, tint?, border? | the view's decoration as inline CSS, with optional border overlay CSS at index 4 (trailing absent parts omitted) |
 //! | `t` | id, text | the lines of a text: `{ font, color, lineHeight, x, y, lines: [[text, x, y]] }` |
 //! | `e` | id, events | the events it reports ([`events`]: bits) |
 //! | `sc` | id, horizontal | a scroll view's axis |
@@ -49,6 +49,8 @@ pub fn batch(batch: &MountBatch) -> Value {
 }
 
 /// One item's operation, if this platform shows it.
+// Keep out-of-line so `Sink::submit` and `batch` share one dispatch body in wasm32.
+#[inline(never)]
 pub fn item(item: &MountItem) -> Option<Value> {
     Some(match item {
         MountItem::Create { id, kind } => json!(["c", id, kind_name(*kind)]),
@@ -67,7 +69,14 @@ pub fn item(item: &MountItem) -> Option<Value> {
             round(frame.size.width.0),
             round(frame.size.height.0)
         ]),
-        MountItem::ViewStyle { id, style } => json!(["s", id, css(style)]),
+        MountItem::ViewStyle { id, style } => {
+            let mut op = vec![Value::from("s"), Value::from(*id), Value::from(css(style))];
+            if let Some(border) = border_css(style) {
+                op.push(Value::Null);
+                op.push(Value::from(border));
+            }
+            Value::Array(op)
+        }
         MountItem::Text {
             id,
             layout,
@@ -273,8 +282,11 @@ pub fn color(c: Color) -> String {
     }
 }
 
-/// A view's decoration as inline CSS: background, corners, borders,
-/// opacity, clipping, hiding.
+/// A view's decoration as inline CSS: background, corners, opacity,
+/// clipping, hiding.
+///
+/// Borders are encoded separately by [`border_css`] so they draw on an
+/// overlay over children rather than shifting the padding-box origin.
 pub fn css(style: &ViewStyle) -> String {
     let mut out = String::new();
     if style.background_color.0 & 0xff != 0 {
@@ -299,6 +311,21 @@ pub fn css(style: &ViewStyle) -> String {
             );
         }
     }
+    if style.opacity < 1.0 {
+        let _ = write!(out, "opacity:{};", round(style.opacity));
+    }
+    if style.overflow_hidden {
+        out.push_str("overflow:hidden;");
+    }
+    if style.hidden {
+        out.push_str("visibility:hidden;");
+    }
+    crate::effects::write(&mut out, style);
+    out
+}
+
+/// A view's border overlay as inline CSS, or `None` when no side has a border.
+pub fn border_css(style: &ViewStyle) -> Option<String> {
     let borders = &style.borders;
     let kind = match borders.style {
         BorderStyle::Solid => "solid",
@@ -306,6 +333,7 @@ pub fn css(style: &ViewStyle) -> String {
         BorderStyle::Dotted => "dotted",
     };
     let widths = borders.widths;
+    let mut out = String::new();
     for (side, width, c) in [
         ("top", widths.top, borders.colors[0]),
         ("right", widths.right, borders.colors[1]),
@@ -321,17 +349,7 @@ pub fn css(style: &ViewStyle) -> String {
             );
         }
     }
-    if style.opacity < 1.0 {
-        let _ = write!(out, "opacity:{};", round(style.opacity));
-    }
-    if style.overflow_hidden {
-        out.push_str("overflow:hidden;");
-    }
-    if style.hidden {
-        out.push_str("visibility:hidden;");
-    }
-    crate::effects::write(&mut out, style);
-    out
+    (!out.is_empty()).then_some(out)
 }
 
 #[cfg(test)]
@@ -419,5 +437,160 @@ mod tests {
         assert_eq!(op[2]["muted"], true);
         assert_eq!(op[2]["rate"], 1.5);
         assert!(op[2].get("volume").is_none());
+    }
+
+    #[test]
+    fn borders_encode_separately_from_view_css() {
+        let mut style = ViewStyle {
+            background_color: Color(0x2466_48ff),
+            border_radius: Points(12.0),
+            ..ViewStyle::default()
+        };
+        style.borders.widths.top = Points(1.0);
+        style.borders.widths.right = Points(1.0);
+        style.borders.widths.bottom = Points(4.0 / 3.0);
+        style.borders.widths.left = Points(0.0);
+        style.borders.colors = [
+            Color(0x1122_33ff),
+            Color(0x4455_6680),
+            Color(0x7788_99ff),
+            Color(0x0000_00ff),
+        ];
+        style.borders.style = BorderStyle::Dashed;
+
+        assert_eq!(
+            css(&style),
+            "background-color:rgb(36,102,72);border-radius:12px;"
+        );
+        assert_eq!(
+            border_css(&style).as_deref(),
+            Some(
+                "border-top:1px dashed rgb(17,34,51);border-right:1px dashed rgba(68,85,102,0.5);border-bottom:1.33px dashed rgb(119,136,153);"
+            )
+        );
+        assert_eq!(border_css(&ViewStyle::default()), None);
+
+        let batch_val = batch(&MountBatch {
+            items: vec![
+                MountItem::ViewStyle {
+                    id: 5,
+                    style: Box::new(style),
+                },
+                MountItem::ViewStyle {
+                    id: 6,
+                    style: Box::new(ViewStyle::default()),
+                },
+            ],
+        });
+        assert_eq!(
+            batch_val,
+            json!([
+                [
+                    "s",
+                    5,
+                    "background-color:rgb(36,102,72);border-radius:12px;",
+                    null,
+                    "border-top:1px dashed rgb(17,34,51);border-right:1px dashed rgba(68,85,102,0.5);border-bottom:1.33px dashed rgb(119,136,153);"
+                ],
+                ["s", 6, ""]
+            ])
+        );
+        let ops = batch_val.as_array().unwrap();
+        assert_eq!(ops[0].as_array().unwrap().len(), 5);
+        assert!(ops[0][3].is_null());
+        assert_eq!(ops[1].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn border_overlay_emits_and_clears_via_runtime() {
+        use nsh_core::{element::Root, prelude::*};
+
+        use crate::{Device, Runtime, text::ApproxMeasure};
+
+        #[component]
+        fn BorderToggle() -> impl IntoElement {
+            let bordered = signal(true);
+            view()
+                .on_press(move || bordered.update(|v| *v = !*v))
+                .border(move || if bordered.get() { px(1.5) } else { px(0.0) })
+                .border_color(rgb(0x112233))
+                .rounded(px(8.0))
+                .child(view().w(px(16.0)).h(px(16.0)))
+        }
+
+        let mut runtime = Runtime::start(
+            Root::of::<BorderToggle>(),
+            Vec::new(),
+            Device::default(),
+            ApproxMeasure,
+        )
+        .unwrap();
+        let first = runtime.pump();
+        let ops: Vec<Value> = first
+            .batches
+            .iter()
+            .flat_map(|b| b.as_array().unwrap().clone())
+            .collect();
+        assert!(
+            ops.iter().all(|op| op[0] != "bd"),
+            "separate bd ops must not be emitted: {ops:?}"
+        );
+        let box_id = ops
+            .iter()
+            .find(|op| op[0] == "e" && op[2].as_u64().unwrap() & 1 == 1)
+            .map(|op| op[1].as_u64().unwrap() as u32)
+            .expect("a pressable bordered view");
+        let style_op = ops
+            .iter()
+            .rev()
+            .find(|op| op[0] == "s" && op[1] == box_id)
+            .expect("a view style op");
+        assert_eq!(style_op.as_array().unwrap().len(), 5);
+        assert!(
+            !style_op[2].as_str().unwrap().contains("border-top:"),
+            "container css must not include border declarations: {style_op:?}"
+        );
+        assert!(
+            style_op[2].as_str().unwrap().contains("border-radius:8px;"),
+            "container css must keep border-radius: {style_op:?}"
+        );
+        assert!(
+            style_op[3].is_null(),
+            "slot 3 is reserved as null: {style_op:?}"
+        );
+        assert_eq!(
+            style_op[4],
+            "border-top:1.5px solid rgb(17,34,51);border-right:1.5px solid rgb(17,34,51);border-bottom:1.5px solid rgb(17,34,51);border-left:1.5px solid rgb(17,34,51);"
+        );
+        assert!(
+            ops.iter()
+                .filter(|op| op[0] == "s" && op[1] != box_id)
+                .all(|op| op.as_array().unwrap().len() == 3),
+            "plain views must emit 3-element s ops: {ops:?}"
+        );
+
+        let cleared = runtime.event(box_id, "onPress");
+        let next_ops: Vec<Value> = cleared
+            .batches
+            .iter()
+            .flat_map(|b| b.as_array().unwrap().clone())
+            .collect();
+        let cleared_style = next_ops
+            .iter()
+            .rev()
+            .find(|op| op[0] == "s" && op[1] == box_id)
+            .expect("a cleared view style op");
+        assert_eq!(
+            cleared_style.as_array().unwrap().len(),
+            3,
+            "borderless update must omit trailing border slot: {cleared_style:?}"
+        );
+        assert!(
+            cleared_style[2]
+                .as_str()
+                .unwrap()
+                .contains("border-radius:8px;")
+        );
+        assert!(!cleared_style[2].as_str().unwrap().contains("border-top:"));
     }
 }

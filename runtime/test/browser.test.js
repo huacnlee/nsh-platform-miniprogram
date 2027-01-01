@@ -755,3 +755,56 @@ test(
     }
   },
 )
+
+test('bordered TSX view carries border overlay on s op and clears it on update', { skip: !wasmPath }, async () => {
+  const wasmBytes = fs.readFileSync(wasmPath)
+  const { host, errors } = makeWasmHost(wasmBytes)
+  const page = { setData() {} }
+  let app = null
+  try {
+    app = await start(page, host, wasmPath, {
+      mode: 'tsx',
+      appId: 'com.example.mp.border',
+      capabilities: '',
+      loadEntry() {
+        const rt = require('../nsh/facades/nsh-rt.js')
+        const nsh = require('../nsh/facades/nsh.js')
+        const bordered = nsh.signal(true)
+        nsh.mount(() => {
+          const box = rt.element('view')
+          rt.prop(box, 'onPress', () => bordered.set(!bordered()))
+          rt.bindProp(box, 'style', () => ({
+            width: 48,
+            height: 48,
+            borderRadius: 12,
+            borderWidth: bordered() ? 1 : 0,
+            borderColor: '#112233',
+          }))
+          const inner = rt.element('view')
+          rt.prop(inner, 'style', { width: 24, height: 24 })
+          rt.append(box, inner)
+          return box
+        })
+      },
+    })
+
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(errors.length, 0, `unexpected runtime errors: ${errors.join('; ')}`)
+    const box = [...app.tree.nodes.values()].find((n) => n.p)
+    assert.ok(box, 'expected a pressable bordered view')
+    assert.equal(box.s.includes('border-top:'), false, `container style must exclude borders: ${box.s}`)
+    assert.ok(box.s.includes('border-radius:12px;'), `container style must keep border-radius: ${box.s}`)
+    assert.equal(
+      box.bd,
+      'border-top:1px solid rgb(17,34,51);border-right:1px solid rgb(17,34,51);border-bottom:1px solid rgb(17,34,51);border-left:1px solid rgb(17,34,51);',
+    )
+    assert.equal(box.c.length, 1)
+    assert.equal(box.c[0].bd, undefined, 'plain child view must not get a bd field')
+
+    app.event(box.id, 'onPress')
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(box.bd, null)
+  } finally {
+    if (app) app.stop()
+  }
+})

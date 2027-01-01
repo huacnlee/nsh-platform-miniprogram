@@ -162,9 +162,18 @@ class Tree {
           this.set(id, 'f', [op[2], op[3], op[4], op[5]], touch)
           if (this.drawings.has(id)) this.redraw.add(id)
           break
-        case 's':
-          this.set(id, 's', op[2], touch)
+        case 's': {
+          const n = this.nodes.get(id)
+          if (!n) break
+          n.s = op[2]
+          touch(id, 's')
+          const bd = (op.length > 4 && op[4]) || null
+          if ((n.bd || null) !== bd) {
+            n.bd = bd
+            touch(id, 'bd')
+          }
           break
+        }
         case 't':
           this.set(id, 't', op[2], touch)
           break

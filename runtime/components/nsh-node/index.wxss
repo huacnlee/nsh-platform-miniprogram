@@ -3,6 +3,29 @@
   position: absolute;
   box-sizing: border-box;
 }
+/* A scroll view fills its outer frame so a border overlay stays fixed
+   over the viewport without shifting `.content`. */
+.sv {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  border-radius: inherit;
+}
+/* A border overlay sits over a view's children so CSS borders do not
+   inset the padding-box origin of absolutely positioned children. */
+.bd {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  border-radius: inherit;
+  pointer-events: none;
+}
 .content {
   position: relative;
 }
