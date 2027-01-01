@@ -26,12 +26,69 @@ const LONG_PRESS = 4
 const STATE_PRESSED = 1
 const STATE_FOCUSED = 4
 
+/** Maps WeChat `<image mode>` values to CSS `mask-size`. */
+const MASK_SIZES = {
+  aspectFit: 'contain',
+  aspectFill: 'cover',
+  scaleToFill: '100% 100%',
+  center: 'auto',
+}
+
+/**
+ * WeChat local/sandbox pseudo-HTTP prefixes (`wx.env.USER_DATA_PATH` is
+ * `http://usr` in DevTools and Android; temp/saved files use `http://tmp/`
+ * and `http://store/`). None of these load inside CSS `url()` on real phones.
+ */
+const WECHAT_LOCAL_HTTP = /^http:\/\/(?:usr|tmp|store|127\.0\.0\.1|localhost)(?:[:/?#]|$)/i
+
+/**
+ * Whether `src` can be used directly in CSS `mask-image: url(...)` on real
+ * iOS/Android WeChat devices (`data:` URIs and remote HTTP(S) URLs).
+ */
+function isCssMaskSafeUrl(src) {
+  if (typeof src !== 'string' || !src) return false
+  if (/^data:[^,]*,/i.test(src)) return true
+  if (/^https:\/\/[^/?#]+/i.test(src)) return true
+  if (/^http:\/\/[^/?#]+/i.test(src)) return !WECHAT_LOCAL_HTTP.test(src)
+  return false
+}
+
+/** Wraps an image source URI in a CSS `url("...")` literal safely. */
+function cssUrl(src) {
+  const escaped = String(src)
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\d ')
+    .replace(/\n/g, '\\a ')
+    .replace(/\f/g, '\\c ')
+  return `url("${escaped}")`
+}
+
+/**
+ * Builds inline CSS for a tinted image's inner mask layer, or `null` when
+ * inactive or when the source cannot be resolved to a CSS-safe URL.
+ */
+function tintMaskStyle(tint, im, resolveMask = null) {
+  if (!tint || !im || !im.src) return null
+  const src =
+    typeof resolveMask === 'function'
+      ? resolveMask(im.src)
+      : isCssMaskSafeUrl(im.src)
+        ? im.src
+        : null
+  if (!src || !isCssMaskSafeUrl(src)) return null
+  const url = cssUrl(src)
+  const size = MASK_SIZES[im.mode] || 'cover'
+  return `background-color:${tint};-webkit-mask-image:${url};-webkit-mask-size:${size};mask-image:${url};mask-size:${size};`
+}
+
 function node(id, kind) {
   return { id, k: kind, f: [0, 0, 0, 0], s: '', p: false, io: false, lp: false, t: null, h: false, cs: null, im: null, cv: null, vd: null, c: [] }
 }
 
 class Tree {
-  constructor() {
+  constructor(options = null) {
+    this.resolveMask = options && typeof options.resolveMask === 'function' ? options.resolveMask : null
     this.root = node(ROOT_ID, 'view')
     this.nodes = new Map([[ROOT_ID, this.root]])
     // Kept apart from the nodes, which `setData` copies whole.
@@ -48,6 +105,8 @@ class Tree {
     this.typed = new Map()
     /** Scroll views' offsets, as last scrolled. */
     this.offsets = new Map()
+    /** Image views' active `tintColor` values (`op[3]` of `s`). */
+    this.tints = new Map()
     // Canvases whose drawing changed in the last batch.
     this.redraw = new Set()
     // A stack's screens, bottom to top. The stack's node shows only the
@@ -151,6 +210,7 @@ class Tree {
           this.nodes.delete(id)
           this.drawings.delete(id)
           this.offsets.delete(id)
+          this.tints.delete(id)
           this.edits.delete(id)
           this.tracked.delete(id)
           this.states.delete(id)
@@ -162,9 +222,14 @@ class Tree {
           this.set(id, 'f', [op[2], op[3], op[4], op[5]], touch)
           if (this.drawings.has(id)) this.redraw.add(id)
           break
-        case 's':
+        case 's': {
           this.set(id, 's', op[2], touch)
+          const tint = op[3] || null
+          if (tint) this.tints.set(id, tint)
+          else this.tints.delete(id)
+          this.syncTintMask(id, touch)
           break
+        }
         case 't':
           this.set(id, 't', op[2], touch)
           break
@@ -245,6 +310,7 @@ class Tree {
         }
         case 'im':
           this.set(id, 'im', op[2] == null ? null : { src: op[2], mode: op[3] }, touch)
+          this.syncTintMask(id, touch)
           break
         default:
           break
@@ -311,6 +377,15 @@ class Tree {
     if (!n) return
     n[field] = value
     touch(id, field)
+  }
+
+  /** Recomputes an image node's mask CSS (`tm`) from its tint color and image source. */
+  syncTintMask(id, touch) {
+    const n = this.nodes.get(id)
+    if (!n || n.k !== 'image') return
+    const next = tintMaskStyle(this.tints.get(id), n.im, this.resolveMask)
+    if ((n.tm || null) === next) return
+    this.set(id, 'tm', next, touch)
   }
 
   stackScreens(id) {
@@ -427,4 +502,4 @@ class Tree {
   }
 }
 
-module.exports = { Tree, ROOT_ID, STATE_PRESSED, STATE_FOCUSED }
+module.exports = { Tree, ROOT_ID, STATE_PRESSED, STATE_FOCUSED, isCssMaskSafeUrl, cssUrl, tintMaskStyle }

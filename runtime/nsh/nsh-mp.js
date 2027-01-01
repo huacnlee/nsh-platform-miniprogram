@@ -10,7 +10,7 @@ const {
   bindWasmUrlParser,
   unbindWasmUrlParser,
 } = require('./polyfills.js')
-const { Tree, ROOT_ID, STATE_PRESSED, STATE_FOCUSED } = require('./tree.js')
+const { Tree, ROOT_ID, STATE_PRESSED, STATE_FOCUSED, isCssMaskSafeUrl } = require('./tree.js')
 const canvases = require('./canvas.js')
 
 /** Default Rust-root WASM path when no generated `nsh/mode.js` overrides it. */
@@ -18,6 +18,119 @@ const WASM_PATH = '/nsh/app.wasm.br'
 
 const OS_CODES = { ios: 0, android: 1, macos: 2, windows: 3, linux: 4 }
 const LIFECYCLE_CODES = { active: 0, inactive: 1, background: 2 }
+
+/**
+ * Maximum local image size (64 KiB) inlined into a CSS `mask-image: url(data:...)`.
+ * Keeps `setData` payloads well under WeChat's 1 MB transfer limit; larger files
+ * fall back cleanly to an untinted `<image>`.
+ */
+const MASK_DATA_URI_LIMIT = 64 * 1024
+/** Base64 length of 64 KiB (`ceil(65536 / 3) * 4`). */
+const MASK_MAX_BASE64_LEN = 87384
+
+/** Supported image extensions for local CSS mask `data:` URIs. */
+const MASK_MIME_BY_EXT = {
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+}
+
+function stripQueryAndHash(src) {
+  const cut = src.search(/[?#]/)
+  return cut < 0 ? src : src.slice(0, cut)
+}
+
+function maskMimeOf(filePath) {
+  const slash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'))
+  const base = slash < 0 ? filePath : filePath.slice(slash + 1)
+  const dot = base.lastIndexOf('.')
+  if (dot <= 0) return null
+  const ext = base.slice(dot + 1).toLowerCase()
+  return Object.prototype.hasOwnProperty.call(MASK_MIME_BY_EXT, ext)
+    ? MASK_MIME_BY_EXT[ext]
+    : null
+}
+
+/**
+ * Reads a packaged or sandboxed local image via WeChat's `FileSystemManager`
+ * into a `data:<mime>;base64,...` URI, or returns `null` when the extension is
+ * unsupported, the file exceeds 64 KiB, or reading fails.
+ */
+function readMaskDataUriFromFs(fs, src) {
+  if (!fs || typeof fs.readFileSync !== 'function' || typeof src !== 'string' || !src) {
+    return null
+  }
+  const filePath = stripQueryAndHash(src)
+  const mime = maskMimeOf(filePath)
+  if (!mime) return null
+  const candidates = [filePath]
+  if (filePath.startsWith('/')) {
+    const trimmed = filePath.replace(/^\/+/, '')
+    if (trimmed) candidates.push(trimmed)
+  } else if (!/^[a-z][a-z0-9+.-]*:/i.test(filePath)) {
+    const cleaned = filePath.replace(/^\.\//, '')
+    if (cleaned && cleaned !== filePath) candidates.push(cleaned)
+    if (cleaned) candidates.push(`/${cleaned}`)
+  }
+  for (const candidate of candidates) {
+    if (typeof fs.statSync === 'function') {
+      try {
+        const st = fs.statSync(candidate)
+        if (st && typeof st.isDirectory === 'function' && st.isDirectory()) return null
+        if (st && typeof st.size === 'number' && st.size > MASK_DATA_URI_LIMIT) return null
+      } catch {}
+    }
+    let base64
+    try {
+      base64 = fs.readFileSync(candidate, 'base64')
+    } catch {
+      continue
+    }
+    if (typeof base64 !== 'string' || base64.length === 0) return null
+    if (base64.length > MASK_MAX_BASE64_LEN) return null
+    const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+    if ((base64.length * 3) / 4 - padding > MASK_DATA_URI_LIMIT) return null
+    return `data:${mime};base64,${base64}`
+  }
+  return null
+}
+
+/**
+ * Resolves image sources for CSS `mask-image: url(...)` and caches local
+ * `data:` URI conversions for the lifetime of one app session.
+ */
+function createMaskUriResolver(host) {
+  const cache = new Map()
+  return {
+    resolve(src) {
+      if (typeof src !== 'string' || !src) return null
+      if (isCssMaskSafeUrl(src)) return src
+      if (cache.has(src)) return cache.get(src)
+      let resolved = null
+      if (host && typeof host.readMaskDataUri === 'function') {
+        try {
+          const value = host.readMaskDataUri(src)
+          if (typeof value === 'string' && isCssMaskSafeUrl(value)) resolved = value
+        } catch {
+          resolved = null
+        }
+      }
+      cache.set(src, resolved)
+      return resolved
+    },
+    clear() {
+      cache.clear()
+    },
+    get size() {
+      return cache.size
+    },
+  }
+}
 
 /** Maps `wx.getDeviceInfo()` platform/system into NSH's OS name. */
 function osOf(platform = '', system = '') {
@@ -279,6 +392,11 @@ function wxHost() {
     navigateTo: (url) => new Promise((resolve) => wx.navigateTo({ url, complete: resolve })),
     navigateBack: (delta) => new Promise((resolve) => wx.navigateBack({ delta, complete: resolve })),
     setTitle: (title) => wx.setNavigationBarTitle({ title }),
+    readMaskDataUri(src) {
+      if (isCssMaskSafeUrl(src)) return src
+      const fs = wx.getFileSystemManager ? wx.getFileSystemManager() : null
+      return readMaskDataUriFromFs(fs, src)
+    },
     offscreenCanvas: (() => {
       let offscreen = null
       return () =>
@@ -299,7 +417,8 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
   const isTsx = mode.mode === 'tsx'
   const wasmPath = path || mode.wasmPath || WASM_PATH
 
-  const tree = new Tree()
+  const maskResolver = createMaskUriResolver(host)
+  const tree = new Tree({ resolveMask: (src) => maskResolver.resolve(src) })
   let rawExports = null
   let exports = null
   let browserHost = null
@@ -701,6 +820,7 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
       if (frameTimer != null) host.clearTimeout(frameTimer)
       if (browserSession) browserSession.stop()
       else if (exports && exports.nsh_mp_stop) exports.nsh_mp_stop()
+      maskResolver.clear()
       unbindWasmUrlParser(rawExports)
       if (current === app) current = null
     },
@@ -712,4 +832,15 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
 let current = null
 const running = () => current
 
-module.exports = { start, running, osOf, safeAreaOf, encodePickedFiles, wxHost, utf8Decode, utf8Encode }
+module.exports = {
+  start,
+  running,
+  osOf,
+  safeAreaOf,
+  encodePickedFiles,
+  createMaskUriResolver,
+  MASK_DATA_URI_LIMIT,
+  wxHost,
+  utf8Decode,
+  utf8Encode,
+}

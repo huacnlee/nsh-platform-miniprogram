@@ -5,7 +5,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { Tree, ROOT_ID } = require('../nsh/tree.js')
+const { Tree, ROOT_ID, isCssMaskSafeUrl, cssUrl, tintMaskStyle } = require('../nsh/tree.js')
 
 test('inserts build the tree and send the root children whole', () => {
   const tree = new Tree()
@@ -127,4 +127,165 @@ test('video props are stored on video nodes', () => {
   ])
   assert.equal(patch['root.c'][0].k, 'video')
   assert.equal(patch['root.c'][0].vd.src, 'https://example.com/v.mp4')
+})
+
+test('isCssMaskSafeUrl allows data and remote HTTP(S) URLs and rejects local WeChat paths', () => {
+  assert.equal(isCssMaskSafeUrl('data:image/svg+xml;base64,PHN2Zy8+'), true)
+  assert.equal(isCssMaskSafeUrl('data:image/svg+xml,<svg/>'), true)
+  assert.equal(isCssMaskSafeUrl('https://cdn.example.com/icon.svg'), true)
+  assert.equal(isCssMaskSafeUrl('http://cdn.example.com/icon.png'), true)
+  assert.equal(isCssMaskSafeUrl('http://usr.example.com/icon.png'), true)
+  assert.equal(isCssMaskSafeUrl('http://tmp.example.com/icon.png'), true)
+
+  // Local package paths and WeChat sandbox/pseudo-HTTP schemes must not go raw into CSS url().
+  for (const local of [
+    '/assets/icon.svg',
+    'assets/icon.svg',
+    './assets/icon.svg',
+    'wxfile://usr/nsh-img/a.svg',
+    'wxfile://tmp_123.png',
+    'wxfile://buffer-1',
+    'bdfile://tmp/a.png',
+    'wxblob://abc',
+    'http://usr/nsh-img/a.svg',
+    'http://usr',
+    'http://tmp/photo.png',
+    'http://store/icon.svg',
+    'http://127.0.0.1/assets/icon.svg',
+    'http://127.0.0.1:8080/icon.svg',
+    'http://localhost/icon.svg',
+    'data:image/svg+xml;nsh-key=abc123',
+    '',
+    null,
+  ]) {
+    assert.equal(isCssMaskSafeUrl(local), false, `expected ${JSON.stringify(local)} to be rejected`)
+  }
+})
+
+test('cssUrl safely escapes quotes, backslashes, and control characters', () => {
+  assert.equal(
+    cssUrl('data:image/svg+xml,<svg fill="currentColor">\n\\)</svg>'),
+    'url("data:image/svg+xml,<svg fill=\\"currentColor\\">\\a \\\\)</svg>")',
+  )
+  assert.equal(
+    tintMaskStyle('rgb(255,255,255)', { src: 'https://cdn.example.com/i.png', mode: 'aspectFit' }),
+    'background-color:rgb(255,255,255);-webkit-mask-image:url("https://cdn.example.com/i.png");-webkit-mask-size:contain;mask-image:url("https://cdn.example.com/i.png");mask-size:contain;',
+  )
+  assert.equal(
+    tintMaskStyle('rgb(0,0,0)', { src: 'https://cdn.example.com/i.png', mode: 'scaleToFill' }),
+    'background-color:rgb(0,0,0);-webkit-mask-image:url("https://cdn.example.com/i.png");-webkit-mask-size:100% 100%;mask-image:url("https://cdn.example.com/i.png");mask-size:100% 100%;',
+  )
+  assert.equal(
+    tintMaskStyle('rgb(0,0,0)', { src: 'https://cdn.example.com/i.png', mode: 'center' }),
+    'background-color:rgb(0,0,0);-webkit-mask-image:url("https://cdn.example.com/i.png");-webkit-mask-size:auto;mask-image:url("https://cdn.example.com/i.png");mask-size:auto;',
+  )
+  // Without a resolver (or when a resolver returns null or an unsafe path), local paths fall back cleanly.
+  assert.equal(tintMaskStyle('rgb(255,255,255)', { src: '/assets/i.png', mode: 'aspectFit' }), null)
+  assert.equal(tintMaskStyle('rgb(255,255,255)', { src: 'wxfile://usr/i.svg', mode: 'aspectFit' }), null)
+  assert.equal(tintMaskStyle('rgb(255,255,255)', { src: 'http://usr/nsh-img/i.svg', mode: 'aspectFit' }), null)
+  assert.equal(tintMaskStyle('rgb(255,255,255)', { src: 'http://tmp/i.png', mode: 'aspectFit' }), null)
+  assert.equal(
+    tintMaskStyle('rgb(255,255,255)', { src: '/assets/i.png', mode: 'aspectFit' }, () => '/assets/i.png'),
+    null,
+  )
+  assert.equal(
+    tintMaskStyle(
+      'rgb(255,255,255)',
+      { src: '/assets/i.png', mode: 'aspectFit' },
+      () => 'data:image/png;base64,AA==',
+    ),
+    'background-color:rgb(255,255,255);-webkit-mask-image:url("data:image/png;base64,AA==");-webkit-mask-size:contain;mask-image:url("data:image/png;base64,AA==");mask-size:contain;',
+  )
+  assert.equal(tintMaskStyle(null, { src: 'https://cdn.example.com/i.png', mode: 'aspectFill' }), null)
+  assert.equal(tintMaskStyle('rgb(0,0,0)', null), null)
+})
+
+test('image tintColor builds, updates, resolves local masks, and falls back to plain image', () => {
+  const resolvedMap = new Map([
+    ['/assets/check.svg', 'data:image/svg+xml;base64,PHN2Zy8+'],
+    ['/assets/logo.png', 'data:image/png;base64,iVBORw0K'],
+  ])
+  const tree = new Tree({
+    resolveMask: (src) => (isCssMaskSafeUrl(src) ? src : resolvedMap.get(src) || null),
+  })
+  // Order 1: `s` with tint arrives before `im`.
+  const first = tree.apply([
+    ['c', 2, 'image'],
+    ['i', ROOT_ID, 2, null],
+    ['s', 2, 'border-radius:8px;', 'rgb(248,251,249)'],
+    ['im', 2, 'data:image/svg+xml;base64,PHN2Zy8+', 'aspectFill'],
+  ])
+  const img = first['root.c'][0]
+  assert.equal(img.s, 'border-radius:8px;')
+  assert.equal(
+    img.tm,
+    'background-color:rgb(248,251,249);-webkit-mask-image:url("data:image/svg+xml;base64,PHN2Zy8+");-webkit-mask-size:cover;mask-image:url("data:image/svg+xml;base64,PHN2Zy8+");mask-size:cover;',
+  )
+
+  // Updating image source/mode to a packaged asset resolves it to a data: URI in `tm`.
+  const srcChanged = tree.apply([['im', 2, '/assets/check.svg', 'aspectFit']])
+  assert.equal(
+    srcChanged['root.c[0].tm'],
+    'background-color:rgb(248,251,249);-webkit-mask-image:url("data:image/svg+xml;base64,PHN2Zy8+");-webkit-mask-size:contain;mask-image:url("data:image/svg+xml;base64,PHN2Zy8+");mask-size:contain;',
+  )
+  assert.equal(tree.nodes.get(2).im.src, '/assets/check.svg')
+
+  // Updating tint color updates `tm` without losing `s`.
+  const recolored = tree.apply([['s', 2, 'border-radius:8px;', 'rgba(255,255,255,0.5)']])
+  assert.equal(
+    recolored['root.c[0].tm'],
+    'background-color:rgba(255,255,255,0.5);-webkit-mask-image:url("data:image/svg+xml;base64,PHN2Zy8+");-webkit-mask-size:contain;mask-image:url("data:image/svg+xml;base64,PHN2Zy8+");mask-size:contain;',
+  )
+
+  // Switching to an unresolvable local file clears `tm` so plain `<image>` renders instead of disappearing.
+  const fallback = tree.apply([['im', 2, '/assets/unreadable.svg', 'aspectFit']])
+  assert.equal(fallback['root.c[0].tm'], null)
+  assert.equal(tree.nodes.get(2).im.src, '/assets/unreadable.svg')
+
+  // Switching back to a resolvable asset restores `tm`; clearing tint clears `tm`.
+  tree.apply([['im', 2, '/assets/check.svg', 'aspectFit']])
+  assert.ok(tree.nodes.get(2).tm)
+  const cleared = tree.apply([['s', 2, 'border-radius:8px;']])
+  assert.equal(cleared['root.c[0].tm'], null)
+  // Subsequent untinted style updates emit no redundant `tm` field.
+  const untinted = tree.apply([['s', 2, 'opacity:0.8;']])
+  assert.equal('root.c[0].tm' in untinted, false)
+
+  // Order 2: `im` arrives before `s` with tint, and clearing `im` clears `tm`.
+  tree.apply([
+    ['c', 3, 'image'],
+    ['i', ROOT_ID, 3, null],
+    ['im', 3, '/assets/logo.png', 'scaleToFill'],
+  ])
+  assert.equal(tree.nodes.get(3).tm, undefined)
+  const applied = tree.apply([['s', 3, '', 'rgb(1,2,3)']])
+  assert.equal(
+    applied['root.c[1].tm'],
+    'background-color:rgb(1,2,3);-webkit-mask-image:url("data:image/png;base64,iVBORw0K");-webkit-mask-size:100% 100%;mask-image:url("data:image/png;base64,iVBORw0K");mask-size:100% 100%;',
+  )
+  const noSrc = tree.apply([['im', 3, null, 'aspectFill']])
+  assert.equal(noSrc['root.c[1].tm'], null)
+
+  // Zero-arg Tree leaves local paths untinted (`tm` untouched) while keeping remote/data URLs tinted.
+  const plainTree = new Tree()
+  plainTree.apply([
+    ['c', 2, 'image'],
+    ['i', ROOT_ID, 2, null],
+    ['s', 2, '', 'rgb(255,255,255)'],
+    ['im', 2, '/assets/local.svg', 'aspectFit'],
+  ])
+  assert.equal(plainTree.nodes.get(2).tm, undefined)
+  const remotePatch = plainTree.apply([['im', 2, 'https://cdn.example.com/icon.svg', 'aspectFit']])
+  assert.match(remotePatch['root.c[0].tm'], /url\("https:\/\/cdn\.example\.com\/icon\.svg"\)/)
+
+  // Non-image views ignore tint without creating `tm`, and `d` clears stored tints.
+  tree.apply([
+    ['c', 4, 'view'],
+    ['i', ROOT_ID, 4, null],
+    ['s', 4, '', 'rgb(9,9,9)'],
+  ])
+  assert.equal(tree.nodes.get(4).tm, undefined)
+  tree.apply([['d', 3], ['d', 4]])
+  assert.equal(tree.tints.has(3), false)
+  assert.equal(tree.tints.has(4), false)
 })
