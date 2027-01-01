@@ -230,9 +230,6 @@ pub(crate) struct AppConfig {
     pub(crate) app_id: Option<String>,
     /// Minimum WeChat base library (`miniprogram.minBaseLib`).
     pub(crate) min_base_lib: String,
-    /// Optional app-agnostic runtime configuration forwarded into `nsh/mode.js`
-    /// (`miniprogram.runtimeConfig`) and exposed as `globalThis.__NSH_MP_CONFIG__`.
-    pub(crate) runtime_config: Option<serde_json::Value>,
     /// `resolve.alias` entries declared in `nsh.json`.
     pub(crate) resolve_aliases: BTreeMap<String, String>,
     /// Explicit feature/part names retained via `nsh.json` `"features"` and/or
@@ -290,7 +287,6 @@ impl AppConfig {
                 .as_str()
                 .unwrap_or(DEFAULT_BASE_LIB)
                 .to_owned(),
-            runtime_config: mp.get("runtimeConfig").filter(|v| !v.is_null()).cloned(),
             resolve_aliases,
             features,
             capabilities_json,
@@ -645,10 +641,6 @@ pub(crate) fn write_tsx(
     } else {
         "null"
     };
-    let runtime_config_js = match &config.runtime_config {
-        Some(val) => serde_json::to_string(val)?,
-        None => "null".to_owned(),
-    };
     fs::write(
         out.join("nsh/mode.js"),
         format!(
@@ -657,7 +649,6 @@ pub(crate) fn write_tsx(
              \x20 mode: 'tsx',\n\
              \x20 appId: {},\n\
              \x20 capabilities: {},\n\
-             \x20 runtimeConfig: {runtime_config_js},\n\
              \x20 wasmPath: '/pkg-nsh-wasm/nsh/app.wasm.br',\n\
              \x20 loadWasmPkg: () => (typeof require.async === 'function' ? require.async('../pkg-nsh-wasm/loader.js') : Promise.resolve(require('../pkg-nsh-wasm/loader.js'))),\n\
              \x20 preloadApp: () => (typeof require.async === 'function' ? require.async('../pkg-app/preload.js') : Promise.resolve(require('../pkg-app/preload.js'))),\n\
@@ -870,16 +861,12 @@ mod tests {
         fs::create_dir_all(&app).unwrap();
         fs::write(
             app.join("nsh.json"),
-            r#"{ "name": "Counter", "id": "com.example.counter", "miniprogram": { "minBaseLib": "3.7.0", "runtimeConfig": { "environment": "prod", "apiBase": "https://api.example.com" } } }"#,
+            r#"{ "name": "Counter", "id": "com.example.counter", "miniprogram": { "minBaseLib": "3.7.0" } }"#,
         )
         .unwrap();
         let config = AppConfig::read(&app).unwrap();
         assert_eq!(config.name, "Counter");
         assert!(!config.is_rust_root);
-        assert_eq!(
-            config.runtime_config.as_ref().unwrap()["environment"],
-            "prod"
-        );
         let module = dir.join("app.wasm");
         fs::write(&module, b"\0asm\x01\0\0\0").unwrap();
 
@@ -912,14 +899,7 @@ mod tests {
         assert!(out_tsx.join("pkg-chunks/Screen.js").is_file());
         assert!(out_tsx.join("pkg-chunks/loader.js").is_file());
         let mode_js = fs::read_to_string(out_tsx.join("nsh/mode.js")).unwrap();
-        assert!(
-            mode_js.contains(
-                r#"runtimeConfig: {"apiBase":"https://api.example.com","environment":"prod"}"#
-            ) || mode_js.contains(
-                r#"runtimeConfig: {"environment":"prod","apiBase":"https://api.example.com"}"#
-            ),
-            "{mode_js}"
-        );
+        assert!(!mode_js.contains("runtimeConfig"), "{mode_js}");
         let tsx_app_json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(out_tsx.join("app.json")).unwrap()).unwrap();
         assert_eq!(tsx_app_json["subpackages"].as_array().unwrap().len(), 4);

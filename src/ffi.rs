@@ -7,10 +7,11 @@
 //! `nsh_mp_start`, `nsh_mp_stop`, `nsh_mp_pump`, `nsh_mp_frame`,
 //! `nsh_mp_event`, `nsh_mp_text`, `nsh_mp_states`, `nsh_mp_scroll`,
 //! `nsh_mp_device`, `nsh_mp_safe_area`, `nsh_mp_keyboard`, `nsh_mp_lifecycle`,
-//! `nsh_mp_locale`, plus `nsh_mp_host_reply`, `nsh_mp_audio_event`, and
-//! `nsh_browser_*` under feature `browser`. After each, what the engine made
-//! arrives through the imports: `submit` per commit, `request_frame`,
-//! `schedule` (the next pump, in ms; -1 for none) and `report_error`.
+//! `nsh_mp_locale`, plus `nsh_mp_host_reply`, `nsh_mp_audio_event`,
+//! `nsh_mp_url_parse`, `nsh_mp_url_set`, and `nsh_browser_*` under feature
+//! `browser`. After each, what the engine made arrives through the imports:
+//! `submit` per commit, `request_frame`, `schedule` (the next pump, in ms;
+//! -1 for none) and `report_error`.
 //!
 //! Imports, module `nsh_mp`: those, `measure_text`, `log`, plus host
 //! capability hooks under feature `browser`. NSH's core asks for three more,
@@ -133,6 +134,7 @@ pub fn set_app(make: impl Fn() -> (Vec<Registry>, Root) + 'static) {
 /// Initializes logging, stores the pruned `nsh/base` registry factory, and
 /// anchors `nsh_browser_*` exports for TSX runners ([`crate::tsx_app!`]).
 #[cfg(feature = "browser")]
+#[doc(hidden)]
 pub fn init_tsx(make_base: impl Fn() -> Registry + 'static) {
     init_logging();
     TSX_BASE.with(|slot| *slot.borrow_mut() = Some(Box::new(make_base)));
@@ -488,6 +490,7 @@ pub unsafe extern "C" fn nsh_mp_locale(ptr: *const u8, len: usize) {
 ///
 /// `ptr..ptr + len` is memory from [`nsh_mp_alloc`] holding UTF-8.
 #[cfg(feature = "browser")]
+#[doc(hidden)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nsh_mp_host_reply(id: u32, ok: u32, ptr: *const u8, len: usize) {
     // SAFETY: guaranteed by the caller.
@@ -507,6 +510,7 @@ pub unsafe extern "C" fn nsh_mp_host_reply(id: u32, ok: u32, ptr: *const u8, len
 ///
 /// `ptr..ptr + len` is memory from [`nsh_mp_alloc`] holding UTF-8.
 #[cfg(feature = "browser")]
+#[doc(hidden)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nsh_mp_audio_event(id: u32, ptr: *const u8, len: usize) {
     // SAFETY: guaranteed by the caller.
@@ -514,4 +518,113 @@ pub unsafe extern "C" fn nsh_mp_audio_event(id: u32, ptr: *const u8, len: usize)
     let payload = String::from_utf8_lossy(bytes).into_owned();
     crate::host_backends::wasm::deliver_audio_event(id, &payload);
     with_runtime(Runtime::pump);
+}
+
+/// Parses a URL using Rust's WHATWG `url` crate for `runtime/nsh/polyfills.js`.
+///
+/// Writes `[status_byte, utf8_bytes...]` into `out..out + out_len` when it fits
+/// (`status_byte == 0` for a JSON URL component object, `1` for an error
+/// message) and returns the total required byte length.
+///
+/// # Safety
+///
+/// `input..input + input_len`, optional `base..base + base_len`, and
+/// `out..out + out_len` must be valid buffers in linear memory.
+#[cfg(feature = "browser")]
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nsh_mp_url_parse(
+    input: *const u8,
+    input_len: usize,
+    base: *const u8,
+    base_len: usize,
+    has_base: u32,
+    out: *mut u8,
+    out_len: usize,
+) -> usize {
+    let input_str = if input_len == 0 {
+        ""
+    } else {
+        // SAFETY: guaranteed by the caller.
+        let bytes = unsafe { std::slice::from_raw_parts(input, input_len) };
+        match std::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => return write_url_reply(1, b"Invalid UTF-8 URL", out, out_len),
+        }
+    };
+    let base_str = if has_base == 0 {
+        None
+    } else if base_len == 0 {
+        Some("")
+    } else {
+        // SAFETY: guaranteed by the caller.
+        let bytes = unsafe { std::slice::from_raw_parts(base, base_len) };
+        match std::str::from_utf8(bytes) {
+            Ok(s) => Some(s),
+            Err(_) => return write_url_reply(1, b"Invalid UTF-8 base URL", out, out_len),
+        }
+    };
+    match crate::url_parse::parse_url_json(input_str, base_str) {
+        Ok(json) => write_url_reply(0, json.as_bytes(), out, out_len),
+        Err(err) => write_url_reply(1, err.as_bytes(), out, out_len),
+    }
+}
+
+/// Mutates a single WHATWG URL component on `href` using Rust's `url::Url`
+/// typed setters for `runtime/nsh/polyfills.js`.
+///
+/// Writes `[status_byte, utf8_bytes...]` into `out..out + out_len` when it fits
+/// (`status_byte == 0` for a JSON URL component object, `1` for an error
+/// message) and returns the total required byte length.
+///
+/// # Safety
+///
+/// `href..href + href_len`, `field..field + field_len`,
+/// `value..value + value_len`, and `out..out + out_len` must be valid buffers
+/// in linear memory.
+#[cfg(feature = "browser")]
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nsh_mp_url_set(
+    href: *const u8,
+    href_len: usize,
+    field: *const u8,
+    field_len: usize,
+    value: *const u8,
+    value_len: usize,
+    out: *mut u8,
+    out_len: usize,
+) -> usize {
+    let read_utf8 = |ptr: *const u8, len: usize| -> Result<&str, ()> {
+        if len == 0 {
+            return Ok("");
+        }
+        // SAFETY: guaranteed by the caller.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+        std::str::from_utf8(bytes).map_err(|_| ())
+    };
+    let (Ok(href_str), Ok(field_str), Ok(value_str)) = (
+        read_utf8(href, href_len),
+        read_utf8(field, field_len),
+        read_utf8(value, value_len),
+    ) else {
+        return write_url_reply(1, b"Invalid UTF-8 URL input", out, out_len);
+    };
+    match crate::url_parse::set_url_part_json(href_str, field_str, value_str) {
+        Ok(json) => write_url_reply(0, json.as_bytes(), out, out_len),
+        Err(err) => write_url_reply(1, err.as_bytes(), out, out_len),
+    }
+}
+
+#[cfg(feature = "browser")]
+fn write_url_reply(status: u8, payload: &[u8], out: *mut u8, out_len: usize) -> usize {
+    let total = payload.len().saturating_add(1);
+    if total <= out_len && !out.is_null() {
+        // SAFETY: `out..out + out_len` is valid for `total <= out_len` bytes.
+        unsafe {
+            *out = status;
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), out.add(1), payload.len());
+        }
+    }
+    total
 }

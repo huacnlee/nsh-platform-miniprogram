@@ -169,6 +169,8 @@ pub(crate) fn check_tsx_exports(exported: &[String]) -> anyhow::Result<()> {
         "nsh_mp_stop",
         "nsh_mp_pump",
         "nsh_mp_frame",
+        "nsh_mp_url_parse",
+        "nsh_mp_url_set",
         "nsh_browser_initialize",
         "nsh_browser_dispose",
         "nsh_browser_trace",

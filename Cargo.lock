@@ -1299,6 +1299,7 @@ dependencies = [
  "oxc",
  "rustc-hash",
  "serde_json",
+ "url",
 ]
 
 [[package]]

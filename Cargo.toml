@@ -24,7 +24,7 @@ unreachable_pub = "deny"
 default = []
 # TSX app support via NSH's host-JS bridge (`nsh-engine/browser`) and pruned
 # `nsh/base` component parts selected from the compiled JS bundle.
-browser = ["nsh-engine/browser", "dep:nsh-base", "dep:rustc-hash"]
+browser = ["nsh-engine/browser", "dep:nsh-base", "dep:rustc-hash", "dep:url"]
 # Optional heavy parts of `nsh/base`, enabled only when the app imports them
 # or requests them via `nsh.json` `"features"` / `"miniprogram.features"`.
 editor = ["browser", "nsh-base/editor"]
@@ -49,6 +49,7 @@ nsh-engine = { version = "0.12", default-features = false }
 log = "0.4"
 rustc-hash = { version = "2", optional = true }
 serde_json = "1"
+url = { version = "2", optional = true }
 
 # Strip unused font/image/fs/media-session tables on wasm32 so the
 # compressed module stays comfortably within WeChat's 2 MiB package limit.

@@ -24,19 +24,22 @@
 //! PC), a phone ([`Idiom::Phone`]).
 //!
 //! A runner crate (the CLI writes it) starts an app with [`app!`] and links
-//! this crate for `wasm32-unknown-unknown`, where [`ffi`] exports the
+//! this crate for `wasm32-unknown-unknown`, where `ffi` exports the
 //! functions `nsh-mp.js` calls.
 
 mod anim;
 #[cfg(all(feature = "browser", target_arch = "wasm32"))]
+#[doc(hidden)]
 pub mod browser;
 pub mod canvas;
 mod effects;
 pub mod encode;
 #[cfg(target_arch = "wasm32")]
 pub mod ffi;
-pub mod host_backends;
+pub(crate) mod host_backends;
 pub mod text;
+#[cfg(all(feature = "browser", any(test, target_arch = "wasm32")))]
+pub(crate) mod url_parse;
 
 #[cfg(feature = "browser")]
 #[doc(hidden)]
@@ -249,8 +252,8 @@ impl<M: Measure + 'static> Runtime<M> {
     }
 
     /// Starts a TSX app (`App::Js`) backed by `nsh_engine::browser::register`.
-    #[cfg(feature = "browser")]
-    pub fn start_js(
+    #[cfg(all(feature = "browser", target_arch = "wasm32"))]
+    pub(crate) fn start_js(
         bundle: nsh_engine::Bundle,
         ui_sets: Vec<Registry>,
         device: Device,

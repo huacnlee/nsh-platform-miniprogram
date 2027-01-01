@@ -42,7 +42,6 @@ nsh run --target miniprogram                        # 构建并在微信开发�
   "miniprogram": {
     "appId": "wx1234567890abcdef",
     "minBaseLib": "3.7.0",
-    "runtimeConfig": { "apiBase": "https://api.example.com" },
     "features": ["highlight", "math"]
   }
 }
@@ -50,7 +49,6 @@ nsh run --target miniprogram                        # 构建并在微信开发�
 
 - `appId`：小程序 AppID（`--appid <id>` 可覆盖；默认 `touristappid`）。
 - `minBaseLib`：写入 `project.config.json` 的基础库版本（默认 `3.7.0`）。
-- `runtimeConfig`：可选 JSON 配置，写入 `nsh/mode.js`，并在 TSX 应用启动前挂到 `globalThis.__NSH_MP_CONFIG__`。
 - `features`：可选，用于显式保留 TSX runner 中的 `nsh/base` 特性或分片（同样读取顶层 `"features"`）。为控制小程序 2 MiB 分包体积上限，`highlight` 和 `math` 默认关闭，按需开启。
 
 > 注：`nsh 0.12.0` 读取这些配置时会打印 ``unknown key `miniprogram`, ignored``；平台 CLI 仍会正常读取并生效。
@@ -85,7 +83,7 @@ nsh-platform-miniprogram（单个 crate：库是后端，二进制是 CLI）
 runtime/
   nsh/nsh-mp.js        加载 app.wasm.br（WXWebAssembly），运行定时器和帧，分发事件与宿主服务
   nsh/browser-host.js  通过静态 CommonJS facade 将 nsh_browser_* 接入微信 JS 引擎（无 `eval`）
-  nsh/polyfills.js     纯 JS 实现的 TextEncoder/TextDecoder、URL、Blob/File、AbortController、WeakRef
+  nsh/polyfills.js     基于 Rust `url` 的 WHATWG URL 与 URLSearchParams、TextEncoder/TextDecoder、Blob/File、AbortController、WeakRef 及 fetch/WebSocket 明确报错桩
   nsh/tree.js          视图树（普通对象）；每个批次变成最少的 setData 路径
   components/nsh-node  递归组件：每个视图绝对定位在 NSH 布局好的 frame 上
 src/cli/（nshm 的二进制 nsh-platform-miniprogram）
@@ -109,8 +107,10 @@ src/cli/（nshm 的二进制 nsh-platform-miniprogram）
   点击（`onPress`、`onPressIn` / `onPressOut`、`onLongPress`）和按下状态（`active:`），原生动画图（弹簧、时间曲线、跟随滚动偏移的值），
   基于小程序页面的导航栈（小程序自己的导航栏、返回按钮和返回手势），显示在顶层页面之上的模态框和底部弹层，
   浅色和深色外观、安全区、软键盘高度、区域语言、前后台生命周期和窗口尺寸变化，以及 TSX 应用下对接微信能力的
-  `Storage`、`Clipboard`、`Picker`、`AudioPlayer` 和 `nsh/i18n`。
-- 尚未支持：应用自带的字体文件，视频 `volume` 音量调节（微信 `<video>` 无音量接口，仅支持静音 `muted`），点击以外的手势（拖动、捏合），
+  `Storage`、`Clipboard`（同步 `clipboardGet` 仅返回当前小程序会话内最近一次写入的文本，无法读取其他应用复制的内容，因 `wx.getClipboardData` 为异步接口且会触发微信系统弹窗提示）、
+  `Picker`（通过 WASM 线性内存直接传输二进制 `ArrayBuffer`）、`AudioPlayer` 和 `nsh/i18n`。
+- 尚未支持：`fetch` 与 `WebSocket`（缺失时安装的桩会明确 reject / 抛错并提示改用 `wx.request` / `wx.connectSocket`），应用自带的字体文件，
+  视频 `volume` 音量调节（微信 `<video>` 无音量接口，仅支持静音 `muted`），点击以外的手势（拖动、捏合），
   下拉刷新，列表的吸顶单元格，canvas 上的图片，基线以外对齐方式的行内视图，web view，自定义着色器。
 
 欢迎为以上任何一项提交 PR。
@@ -128,7 +128,7 @@ src/cli/（nshm 的二进制 nsh-platform-miniprogram）
 | 应用 | 模式 | 未压缩 WASM | Brotli `.wasm.br` |
 |---|---|---|---|
 | `examples/counter` | Rust 根应用 | 3.19 MB | 0.93 MB |
-| `examples/counter-tsx` | TSX（裁剪后） | 3.87 MB | 1.09 MB |
+| `examples/counter-tsx` | TSX（裁剪后） | 4.05 MB | 1.14 MB |
 
 任一包超过 2 MiB 或总包超过 20 MiB 时 `package` 会报错（本地开发者工具调试可传入 `--allow-oversize` 降级为警告）。
 

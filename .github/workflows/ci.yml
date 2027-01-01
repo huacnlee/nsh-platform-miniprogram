@@ -25,7 +25,13 @@ jobs:
       - name: Format check
         run: cargo fmt --check
       - name: Rust tests
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          cargo test --features browser --locked
+      - name: Docs check
+        run: |
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features browser --locked
       - name: Clippy (host)
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Clippy (wasm32 Rust-root and browser features)

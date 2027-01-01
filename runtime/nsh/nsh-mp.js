@@ -4,7 +4,12 @@
 
 'use strict'
 
-const { utf8Decode, utf8Encode } = require('./polyfills.js')
+const {
+  utf8Decode,
+  utf8Encode,
+  bindWasmUrlParser,
+  unbindWasmUrlParser,
+} = require('./polyfills.js')
 const { Tree, ROOT_ID, STATE_PRESSED, STATE_FOCUSED } = require('./tree.js')
 const canvases = require('./canvas.js')
 
@@ -71,6 +76,49 @@ function safeAreaOf(info) {
 function normalizeLocale(lang) {
   if (!lang || typeof lang !== 'string') return 'en-US'
   return lang.replace(/_/g, '-')
+}
+
+/** Normalizes binary payloads (`ArrayBuffer` / typed array) into a `Uint8Array`. */
+function toUint8Array(value) {
+  if (!value) return new Uint8Array(0)
+  if (value instanceof Uint8Array) return value
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  }
+  if (value instanceof ArrayBuffer) return new Uint8Array(value)
+  return new Uint8Array(0)
+}
+
+/**
+ * Copies picked media buffers directly into WASM linear memory (`nsh_mp_alloc`)
+ * and returns JSON-only metadata `{ name, mime, ptr, len }` plus the allocation
+ * list for rollback if delivery fails before ownership crosses to Rust.
+ */
+function encodePickedFiles(files, rawExports) {
+  const allocated = []
+  const meta = []
+  try {
+    for (const item of files || []) {
+      const bytes = toUint8Array(item && item.bytes)
+      let ptr = 0
+      const len = bytes.byteLength
+      if (len > 0) {
+        ptr = rawExports.nsh_mp_alloc(len) >>> 0
+        allocated.push([ptr, len])
+        new Uint8Array(rawExports.memory.buffer, ptr, len).set(bytes)
+      }
+      meta.push({
+        name: (item && item.name) || 'image.jpg',
+        mime: (item && item.mime) || 'image/jpeg',
+        ptr,
+        len,
+      })
+    }
+    return { meta, allocated }
+  } catch (error) {
+    for (const [ptr, len] of allocated) rawExports.nsh_mp_free(ptr, len)
+    throw error
+  }
 }
 
 /** WeChat Mini Program host adapter (`wx.*` + `WXWebAssembly`). */
@@ -166,13 +214,12 @@ function wxHost() {
           const fs = wx.getFileSystemManager ? wx.getFileSystemManager() : null
           const files = []
           for (const item of (res && res.tempFiles) || []) {
-            let bytes = []
+            let bytes = new Uint8Array(0)
             if (fs && item.tempFilePath) {
               try {
-                const buf = fs.readFileSync(item.tempFilePath)
-                bytes = Array.from(new Uint8Array(buf))
+                bytes = toUint8Array(fs.readFileSync(item.tempFilePath))
               } catch {
-                bytes = []
+                bytes = new Uint8Array(0)
               }
             }
             const name = (item.tempFilePath || 'image.jpg').split('/').pop() || 'image.jpg'
@@ -180,7 +227,6 @@ function wxHost() {
               name,
               mime: name.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg',
               bytes,
-              len: item.size || bytes.length,
             })
           }
           done(true, files)
@@ -456,9 +502,38 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
         }
         host.pickMedia(limit, (ok, files) => {
           if (stopped || !exports || !exports.nsh_mp_host_reply) return
-          withString(JSON.stringify(files || []), (p, l) =>
-            exports.nsh_mp_host_reply(requestId, ok ? 1 : 0, p, l),
-          )
+          if (!ok || !Array.isArray(files) || files.length === 0) {
+            withString('[]', (p, l) => exports.nsh_mp_host_reply(requestId, ok ? 1 : 0, p, l))
+            return
+          }
+          let encoded
+          try {
+            encoded = encodePickedFiles(files, rawExports)
+          } catch (error) {
+            host.error(String(error))
+            withString('[]', (p, l) => exports.nsh_mp_host_reply(requestId, 0, p, l))
+            return
+          }
+          let delivered = false
+          try {
+            withString(JSON.stringify(encoded.meta), (p, l) => {
+              delivered = true
+              exports.nsh_mp_host_reply(requestId, 1, p, l)
+            })
+          } catch (error) {
+            if (!delivered) {
+              for (const [ptr, len] of encoded.allocated) rawExports.nsh_mp_free(ptr, len)
+              delivered = true
+            }
+            host.error(String(error))
+            try {
+              withString('[]', (p, l) => exports.nsh_mp_host_reply(requestId, 0, p, l))
+            } catch {}
+          } finally {
+            if (!delivered) {
+              for (const [ptr, len] of encoded.allocated) rawExports.nsh_mp_free(ptr, len)
+            }
+          }
         })
       },
       audio_cmd(ptr, len) {
@@ -511,6 +586,7 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
   exports = browserHost ? browserHost.bind(rawExports) : rawExports
 
   if (exports.nsh_mp_init) exports.nsh_mp_init()
+  bindWasmUrlParser(rawExports)
 
   const syncInitialExtras = () => {
     const d = host.device()
@@ -523,9 +599,6 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
   }
 
   if (isTsx) {
-    if (mode.runtimeConfig != null) {
-      globalThis.__NSH_MP_CONFIG__ = mode.runtimeConfig
-    }
     browserSession = await browserHost.start(rawExports, exports, deviceArgs(), {
       appId: mode.appId || '',
       capabilities: mode.capabilities || '',
@@ -628,6 +701,7 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
       if (frameTimer != null) host.clearTimeout(frameTimer)
       if (browserSession) browserSession.stop()
       else if (exports && exports.nsh_mp_stop) exports.nsh_mp_stop()
+      unbindWasmUrlParser(rawExports)
       if (current === app) current = null
     },
   }
@@ -638,4 +712,4 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
 let current = null
 const running = () => current
 
-module.exports = { start, running, osOf, safeAreaOf, utf8Decode, utf8Encode }
+module.exports = { start, running, osOf, safeAreaOf, encodePickedFiles, wxHost, utf8Decode, utf8Encode }

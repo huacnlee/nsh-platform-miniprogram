@@ -1,7 +1,8 @@
-//! Host-JS value and reactive bridge adapted from NSH 0.12.0's
-//! `nsh-platform-web` (`longbridge/nsh`, Apache-2.0). App execution runs
-//! natively in WeChat Mini Program's JS engine via static CommonJS modules;
-//! this module contains no interpreter or `eval`.
+//! Host-JS value and reactive bridge adapted from NSH `0.12.0` (`7b4d3a7`)'s
+//! `nsh-platform-web` (`longbridge/nsh`, Apache-2.0); see `src/browser/UPSTREAM.md`
+//! for the exact per-file delta. App execution runs natively in WeChat Mini
+//! Program's JS engine via static CommonJS modules; this module contains no
+//! interpreter or `eval`.
 
 mod animation;
 mod bindings;

@@ -11,15 +11,15 @@ use nsh_engine::EngineConfig;
 
 /// Optional host capability backends attached to [`EngineConfig`].
 #[derive(Default)]
-pub struct HostBackends {
+pub(crate) struct HostBackends {
     /// Persistent key-value storage (`wx.getStorageSync` / `wx.setStorageSync`).
-    pub storage: Option<Arc<dyn StorageBackend>>,
-    /// Clipboard access (`wx.setClipboardData` and cached text).
-    pub clipboard: Option<Arc<dyn ClipboardBackend>>,
+    pub(crate) storage: Option<Arc<dyn StorageBackend>>,
+    /// Clipboard access (`wx.setClipboardData` and session-cached text).
+    pub(crate) clipboard: Option<Arc<dyn ClipboardBackend>>,
     /// Image/media picker (`wx.chooseMedia`).
-    pub picker: Option<Arc<dyn PickerBackend>>,
+    pub(crate) picker: Option<Arc<dyn PickerBackend>>,
     /// Audio playback (`wx.createInnerAudioContext`).
-    pub audio: Option<Arc<dyn AudioBackend>>,
+    pub(crate) audio: Option<Arc<dyn AudioBackend>>,
 }
 
 impl HostBackends {
@@ -40,6 +40,65 @@ impl HostBackends {
     }
 }
 
+/// Parses a JSON array of `{ name, mime, ptr, len }` picked-file descriptors
+/// and takes ownership of EVERY allocated `(ptr, len)` buffer via `take_buffer`.
+///
+/// Buffers are always reclaimed — even for malformed items, `ok == false`, or
+/// cancelled requests — so linear WASM memory never leaks. Duplicate non-zero
+/// pointers are ignored to prevent double-frees on malformed payloads.
+#[cfg(any(test, all(feature = "browser", target_arch = "wasm32")))]
+pub(crate) fn parse_picked_files(
+    ok: bool,
+    payload: &str,
+    mut take_buffer: impl FnMut(usize, usize) -> Vec<u8>,
+) -> Vec<nsh_core::picker::PickedFile> {
+    use std::collections::HashSet;
+
+    use nsh_core::{image::ImageData, picker::PickedFile};
+    use serde_json::Value;
+
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(payload) else {
+        return Vec::new();
+    };
+    let mut seen_ptrs = HashSet::new();
+    let mut files = Vec::new();
+    for item in items {
+        let ptr = item
+            .get("ptr")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(0);
+        let len = item
+            .get("len")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(0);
+        let bytes = if ptr != 0 && seen_ptrs.insert(ptr) {
+            take_buffer(ptr, len)
+        } else {
+            Vec::new()
+        };
+        if !ok {
+            drop(bytes);
+            continue;
+        }
+        let Some(name) = item.get("name").and_then(Value::as_str) else {
+            drop(bytes);
+            continue;
+        };
+        let Some(mime) = item.get("mime").and_then(Value::as_str) else {
+            drop(bytes);
+            continue;
+        };
+        files.push(PickedFile::new(
+            name.to_owned(),
+            mime.to_owned(),
+            ImageData::from(bytes),
+        ));
+    }
+    files
+}
+
 #[cfg(all(feature = "browser", target_arch = "wasm32"))]
 pub(crate) mod wasm {
     use std::{
@@ -55,7 +114,6 @@ pub(crate) mod wasm {
     use nsh_core::{
         audio::{AudioBackend, AudioCommand, AudioError, AudioEvent, AudioSink},
         clipboard::ClipboardBackend,
-        image::ImageData,
         picker::{PickFuture, PickRequest, PickedFile, PickerBackend},
         storage::{StorageBackend, StorageChange},
     };
@@ -63,7 +121,7 @@ pub(crate) mod wasm {
 
     use crate::ffi;
 
-    use super::HostBackends;
+    use super::{HostBackends, parse_picked_files};
 
     /// Builds WeChat-backed host capability implementations for `wasm32`.
     pub(crate) fn backends(app_id: Option<&str>) -> HostBackends {
@@ -140,39 +198,29 @@ pub(crate) mod wasm {
         static AUDIO_SINKS: RefCell<HashMap<u32, AudioSink>> = RefCell::new(HashMap::new());
     }
 
-    fn parse_picked_file(item: &Value) -> Option<PickedFile> {
-        let name = item.get("name")?.as_str()?.to_owned();
-        let mime = item.get("mime")?.as_str()?.to_owned();
-        let bytes: Vec<u8> = item
-            .get("bytes")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut file = PickedFile::new(name, mime, ImageData::from(bytes));
-        let len = item.get("len").and_then(Value::as_u64).unwrap_or(0);
-        if len > 0 && file.len == 0 {
-            file.len = len;
+    fn reclaim_wasm_buffer(ptr: usize, len: usize) -> Vec<u8> {
+        if ptr == 0 {
+            return Vec::new();
         }
-        Some(file)
+        if len == 0 {
+            // SAFETY: `ptr` came from `nsh_mp_alloc(0)`, which allocates capacity 1.
+            unsafe { ffi::nsh_mp_free(ptr as *mut u8, 0) };
+            return Vec::new();
+        }
+        // SAFETY: `ptr` came from `nsh_mp_alloc(len)` (a forgotten `Vec<u8>`
+        // with exact capacity `len.max(1) == len`), and JS initialized `len`
+        // bytes before transferring ownership to Rust.
+        unsafe { Vec::from_raw_parts(ptr as *mut u8, len, len) }
     }
 
     /// Resolves an asynchronous picker reply sent from JS (`nsh_mp_host_reply`).
     pub(crate) fn resolve_pick(id: u32, ok: bool, payload: &str) {
-        let Some(slot) = PENDING_PICKS.with(|map| map.borrow_mut().remove(&id)) else {
+        let slot = PENDING_PICKS.with(|map| map.borrow_mut().remove(&id));
+        // Always parse and reclaim every `(ptr, len)` allocation, even when
+        // `ok` is false or the request slot is already gone.
+        let files = parse_picked_files(ok && slot.is_some(), payload, reclaim_wasm_buffer);
+        let Some(slot) = slot else {
             return;
-        };
-        let files = if ok {
-            serde_json::from_str::<Value>(payload)
-                .ok()
-                .and_then(|v| v.as_array().cloned())
-                .map(|items| items.iter().filter_map(parse_picked_file).collect())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
         };
         let waker = {
             let mut state = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -295,5 +343,111 @@ pub(crate) mod wasm {
             },
         };
         sink.send(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use serde_json::json;
+
+    use super::*;
+
+    struct Arena {
+        live: HashMap<usize, Vec<u8>>,
+        next: usize,
+        freed: usize,
+    }
+
+    impl Arena {
+        fn new() -> Self {
+            Self {
+                live: HashMap::new(),
+                next: 1024,
+                freed: 0,
+            }
+        }
+
+        fn alloc(&mut self, data: &[u8]) -> (usize, usize) {
+            let ptr = self.next;
+            self.next += data.len().max(1) + 16;
+            self.live.insert(ptr, data.to_vec());
+            (ptr, data.len())
+        }
+
+        fn take(&mut self, ptr: usize, len: usize) -> Vec<u8> {
+            let data = self
+                .live
+                .remove(&ptr)
+                .expect("unexpected or double-freed buffer pointer");
+            assert_eq!(data.len(), len);
+            self.freed += 1;
+            data
+        }
+    }
+
+    #[test]
+    fn binary_picker_round_trip_and_zero_leak_cleanup() {
+        let mut arena = Arena::new();
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 42];
+        let jpg = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
+        let (p1, l1) = arena.alloc(&png);
+        let (p2, l2) = arena.alloc(&jpg);
+        let payload = json!([
+            { "name": "a.png", "mime": "image/png", "ptr": p1, "len": l1 },
+            { "name": "b.jpg", "mime": "image/jpeg", "ptr": p2, "len": l2 },
+            { "name": "empty.jpg", "mime": "image/jpeg", "ptr": 0, "len": 0 },
+        ])
+        .to_string();
+
+        let files = parse_picked_files(true, &payload, |ptr, len| arena.take(ptr, len));
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].name, "a.png");
+        assert_eq!(files[0].mime, "image/png");
+        assert_eq!(files[0].data.bytes(), &png);
+        assert_eq!(files[0].len, png.len() as u64);
+        assert_eq!(files[1].name, "b.jpg");
+        assert_eq!(files[1].data.bytes(), &jpg);
+        assert_eq!(files[2].name, "empty.jpg");
+        assert!(files[2].data.is_empty());
+        assert!(arena.live.is_empty(), "all buffers must be reclaimed");
+        assert_eq!(arena.freed, 2);
+    }
+
+    #[test]
+    fn malformed_and_failed_picker_replies_free_every_buffer_once() {
+        let mut arena = Arena::new();
+        let (p_bad_name, l_bad_name) = arena.alloc(&[1, 2, 3, 4]);
+        let (p_bad_mime, l_bad_mime) = arena.alloc(&[5, 6]);
+        let (p_ok, l_ok) = arena.alloc(&[7, 8, 9]);
+        // Includes missing `name`, missing `mime`, and a duplicate pointer.
+        let malformed = json!([
+            { "mime": "image/png", "ptr": p_bad_name, "len": l_bad_name },
+            { "name": "no-mime.png", "ptr": p_bad_mime, "len": l_bad_mime },
+            { "name": "dup.png", "mime": "image/png", "ptr": p_bad_name, "len": l_bad_name },
+            { "name": "ok.png", "mime": "image/png", "ptr": p_ok, "len": l_ok },
+        ])
+        .to_string();
+
+        let files = parse_picked_files(true, &malformed, |ptr, len| arena.take(ptr, len));
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "dup.png");
+        assert!(files[0].data.is_empty());
+        assert_eq!(files[1].name, "ok.png");
+        assert_eq!(files[1].data.bytes(), &[7, 8, 9]);
+        assert!(arena.live.is_empty());
+        assert_eq!(arena.freed, 3);
+
+        // `ok == false` still reclaims every allocated buffer.
+        let (p_fail, l_fail) = arena.alloc(&[10, 20, 30]);
+        let failed = json!([
+            { "name": "cancelled.png", "mime": "image/png", "ptr": p_fail, "len": l_fail }
+        ])
+        .to_string();
+        let none = parse_picked_files(false, &failed, |ptr, len| arena.take(ptr, len));
+        assert!(none.is_empty());
+        assert!(arena.live.is_empty());
+        assert_eq!(arena.freed, 4);
     }
 }

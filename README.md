@@ -45,7 +45,6 @@ Optional WeChat settings live under `"miniprogram"` in `nsh.json`:
   "miniprogram": {
     "appId": "wx1234567890abcdef",
     "minBaseLib": "3.7.0",
-    "runtimeConfig": { "apiBase": "https://api.example.com" },
     "features": ["highlight", "math"]
   }
 }
@@ -53,7 +52,6 @@ Optional WeChat settings live under `"miniprogram"` in `nsh.json`:
 
 - `appId`: Mini Program AppID (`--appid <id>` overrides it; default: `touristappid`).
 - `minBaseLib`: minimum WeChat base library written to `project.config.json` (default: `3.7.0`).
-- `runtimeConfig`: optional JSON value forwarded into `nsh/mode.js` and exposed as `globalThis.__NSH_MP_CONFIG__` before a TSX app runs.
 - `features`: optional `nsh/base` features or parts to retain in TSX runners (also reads top-level `"features"`). Heavy enhancements such as `highlight` and `math` stay off by default on Mini Program to protect WeChat's 2 MiB subpackage limit.
 
 > Note: `nsh 0.12.0` prints ``unknown key `miniprogram`, ignored`` when reading these settings; the platform CLI still reads and applies them.
@@ -89,7 +87,7 @@ nsh-platform-miniprogram (one crate: the library is the backend, the binary the 
 runtime/
   nsh/nsh-mp.js         loads app.wasm.br (WXWebAssembly), runs timers and frames, routes events and host services
   nsh/browser-host.js   wires nsh_browser_* to WeChat's JS engine via static CommonJS facades (no `eval`)
-  nsh/polyfills.js      pure-JS TextEncoder/TextDecoder, URL, Blob/File, AbortController, WeakRef helpers
+  nsh/polyfills.js      WASM-backed WHATWG URL + URLSearchParams, TextEncoder/TextDecoder, Blob/File, AbortController, WeakRef, and clear-error fetch/WebSocket stubs
   nsh/tree.js           the views as a tree of plain objects; each batch becomes the fewest setData paths
   components/nsh-node   a recursive component: each view absolutely positioned at the frame NSH laid out
 src/cli/ (the nshm's binary nsh-platform-miniprogram)
@@ -117,9 +115,12 @@ embedding QuickJS or using `eval`.
   timings, values that follow scroll offsets), navigation stacks on the Mini Program's own pages (its navigation
   bar, back button and back gesture), modals and sheets over the top page, light and dark appearance, safe areas,
   software keyboard height, locale, foreground/background lifecycle, window resizes, and WeChat-backed `Storage`,
-  `Clipboard`, `Picker`, `AudioPlayer`, and `nsh/i18n` for TSX apps.
-- Not yet: the app's font files, video `volume` control (WeChat `<video>` has no volume API; only `muted` is
-  supported), gestures beyond taps (drags, pinches), pull to refresh, sticky list cells, images on canvases, inline
+  `Clipboard` (synchronous `clipboardGet` returns only text last written by the current Mini Program session, not text
+  copied from other apps, because `wx.getClipboardData` is asynchronous and triggers a WeChat system toast), `Picker`
+  (binary `ArrayBuffer` transfer via WASM linear memory), `AudioPlayer`, and `nsh/i18n` for TSX apps.
+- Not yet: `fetch` and `WebSocket` (when absent, stubs reject/throw with a clear message pointing to `wx.request` /
+  `wx.connectSocket`), the app's font files, video `volume` control (WeChat `<video>` has no volume API; only `muted`
+  is supported), gestures beyond taps (drags, pinches), pull to refresh, sticky list cells, images on canvases, inline
   views aligned other than on the baseline, web views, custom shaders.
 
 Pull requests for any of these are welcome.
@@ -139,7 +140,7 @@ brotli-compressed (`app.wasm.br`, loaded by `WXWebAssembly`):
 | App | Mode | Uncompressed WASM | Brotli `.wasm.br` |
 |---|---|---|---|
 | `examples/counter` | Rust-root | 3.19 MB | 0.93 MB |
-| `examples/counter-tsx` | TSX (pruned) | 3.87 MB | 1.09 MB |
+| `examples/counter-tsx` | TSX (pruned) | 4.05 MB | 1.14 MB |
 
 `package` fails when any package exceeds 2 MiB or the total exceeds 20 MiB (`--allow-oversize` downgrades this to a
 warning for local DevTools debugging).

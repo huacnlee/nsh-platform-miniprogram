@@ -1,6 +1,8 @@
 // WeChat Mini Program host-JS bridge for NSH 0.12.0 TSX apps (`feature = "browser"`).
 // Wires NSH's `nsh_browser_*` WASM exports to static CommonJS module facades
 // without iframes, import maps, blob URLs, or `eval`.
+// See `src/browser/UPSTREAM.md` for the `longbridge/nsh@v0.12.0` (`7b4d3a7`)
+// origin and per-file delta of `runtime/nsh/browser/*.js`.
 
 'use strict'
 
