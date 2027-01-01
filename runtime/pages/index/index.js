@@ -19,14 +19,20 @@ Page({
       if (this.app) this.app.attach(this, this.screen)
       return
     }
+    this._unloaded = false
     start(this)
       .then((app) => {
+        if (this._unloaded) {
+          app.stop()
+          return
+        }
         this.app = app
       })
       .catch((error) => console.error('nsh: the app did not start', error))
   },
 
   onUnload() {
+    this._unloaded = true
     if (!this.app) return
     if (this.screen != null) this.app.detach(this.screen)
     else this.app.stop()

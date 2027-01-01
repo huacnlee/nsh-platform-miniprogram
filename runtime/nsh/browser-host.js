@@ -59,6 +59,30 @@ function createFacade(specifier) {
 }
 
 /**
+ * Returns a session-scoped instantiator for `__nsh_mp_init` CJS module factories
+ * emitted by `src/cli/cjs.rs`, while passing non-factory modules (such as live
+ * built-in facades) through unchanged.
+ */
+function createModuleInstantiator() {
+  const cache = new Map()
+  const instantiate = (mod) => {
+    if (!mod || typeof mod.__nsh_mp_init !== 'function') return mod
+    const id = mod.__nsh_mp_id
+    if (id != null && cache.has(id)) return cache.get(id)
+    const exp = {}
+    if (id != null) cache.set(id, exp)
+    try {
+      mod.__nsh_mp_init(exp, instantiate)
+      return exp
+    } catch (error) {
+      if (id != null) cache.delete(id)
+      throw error
+    }
+  }
+  return instantiate
+}
+
+/**
  * Creates a host-JS session bound to one WASM instance's `nsh_browser_*` exports.
  *
  * `player` provides:
@@ -147,8 +171,10 @@ function createBrowserHost(player) {
           current = null
           if (globalThis.__nsh_mp_modules === session.namespaces) {
             globalThis.__nsh_mp_modules = null
+            globalThis.__nsh_mp_i18n_ready = null
+            globalThis.__nsh_mp_import = null
+            globalThis.__nsh_mp_entry = null
           }
-          globalThis.__nsh_mp_entry = null
         }
         for (const error of failures) report(error)
       },
@@ -332,6 +358,10 @@ function createBrowserHost(player) {
         setupFn(typeof i18nData === 'string' ? i18nData : JSON.stringify(i18nData))
       }
 
+      // Session-scoped module instance cache so WeChat's persistent `require()`
+      // cache re-instantiates entry, chunks, and aliases cleanly on `wx.reLaunch`.
+      const instantiate = createModuleInstantiator()
+
       // Async dynamic chunk loader (`__nsh_import` -> `globalThis.__nsh_mp_import`).
       let chunkLoaderPromise = null
       const loadedChunks = new Map()
@@ -344,9 +374,11 @@ function createBrowserHost(player) {
         if (!chunkLoaderPromise) chunkLoaderPromise = Promise.resolve(loadChunkLoader())
         const promise = chunkLoaderPromise.then((loadChunk) => {
           for (const dep of deps || []) {
-            if (!loadedChunks.has(dep)) loadedChunks.set(dep, Promise.resolve(loadChunk(dep)))
+            if (!loadedChunks.has(dep)) {
+              loadedChunks.set(dep, Promise.resolve(loadChunk(dep)).then(instantiate))
+            }
           }
-          return loadChunk(id)
+          return Promise.resolve(loadChunk(id)).then(instantiate)
         })
         loadedChunks.set(id, promise)
         return promise
@@ -354,7 +386,9 @@ function createBrowserHost(player) {
 
       // Run app entry module (calls `setup(...)`, `__nsh_mp_i18n_ready(...)`, `mount(...)`).
       if (typeof loadEntry === 'function') {
-        await loadEntry()
+        const entry = await loadEntry()
+        if (typeof entry === 'function') await entry()
+        else instantiate(entry)
       }
 
       // Apply initial mount ops synchronously so first render lands immediately.
@@ -376,4 +410,4 @@ function createBrowserHost(player) {
   }
 }
 
-module.exports = { createBrowserHost, createFacade }
+module.exports = { createBrowserHost, createFacade, createModuleInstantiator }

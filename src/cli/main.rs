@@ -376,7 +376,7 @@ fn compile_shadowed_aliases(
     for (spec, (filename, built_src)) in &built_esm {
         esm_sources.push((format!("alias:{filename}"), built_src.clone()));
         let pkg_path = format!("nsh/aliases/{filename}");
-        let tx = cjs::transform_alias_module(filename, built_src, |dep| {
+        let tx = cjs::transform_alias_module(&pkg_path, built_src, |dep| {
             if let Some(facade) = cjs::builtin_facade_path(dep) {
                 Ok(cjs::relative_require(&pkg_path, facade))
             } else if let Some((other_file, _)) = built_esm.get(dep) {

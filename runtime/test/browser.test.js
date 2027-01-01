@@ -276,6 +276,70 @@ test('static CJS facades delegate live to globalThis.__nsh_mp_modules', () => {
   }
 })
 
+test('session module instantiator re-executes cached factories with circular bindings across restarts', () => {
+  const { createModuleInstantiator } = require('../nsh/browser-host.js')
+  const prev = globalThis.__nsh_mp_modules
+  try {
+    const nshFacade = require('../nsh/facades/nsh.js')
+    // Two circular CJS factories matching `src/cli/cjs.rs` output, reused across sessions.
+    let sharedMod
+    const entryMod = {
+      __nsh_mp_id: 'pkg-app/bundle.js',
+      __nsh_mp_init(exports, __nsh_r) {
+        let count = 0
+        Object.defineProperty(exports, 'getCount', { enumerable: true, get: () => () => count })
+        const __nsh_m0 = __nsh_r(nshFacade)
+        const { tag } = __nsh_m0
+        const __nsh_m1 = __nsh_r(sharedMod)
+        count = __nsh_m1.seed()
+        exports.summary = () => `${tag}:${count}:${__nsh_m1.readEntry()}`
+        exports.inc = () => {
+          count += 1
+        }
+      },
+    }
+    sharedMod = {
+      __nsh_mp_id: 'nsh/chunks/shared.js',
+      __nsh_mp_init(exports, __nsh_r) {
+        const __nsh_m0 = __nsh_r(nshFacade)
+        const { base } = __nsh_m0
+        const __nsh_m1 = __nsh_r(entryMod)
+        exports.seed = () => base
+        exports.readEntry = () => __nsh_m1.getCount()
+      },
+    }
+
+    globalThis.__nsh_mp_modules = new Map([['nsh', { tag: 's1', base: 10 }]])
+    const s1 = createModuleInstantiator()(entryMod)
+    assert.equal(s1.summary(), 's1:10:10')
+    s1.inc()
+    assert.equal(s1.summary(), 's1:11:11')
+
+    // Second session reuses the exact same cached factory objects (`require.cache`),
+    // destructures fresh facade bindings, and starts with fresh module state.
+    globalThis.__nsh_mp_modules = new Map([['nsh', { tag: 's2', base: 20 }]])
+    const s2 = createModuleInstantiator()(entryMod)
+    assert.equal(s2.summary(), 's2:20:20')
+    assert.equal(s1.summary(), 's1:11:11')
+
+    // Failed init does not poison the session cache.
+    let shouldFail = true
+    const flaky = {
+      __nsh_mp_id: 'pkg-chunks/flaky.js',
+      __nsh_mp_init(exports) {
+        if (shouldFail) throw new Error('boom')
+        exports.ok = true
+      },
+    }
+    const inst = createModuleInstantiator()
+    assert.throws(() => inst(flaky), /boom/)
+    shouldFail = false
+    assert.equal(inst(flaky).ok, true)
+  } finally {
+    globalThis.__nsh_mp_modules = prev
+  }
+})
+
 function makeWasmHost(wasmBytes, overrides = {}) {
   const storage = new Map()
   const errors = []
@@ -747,6 +811,29 @@ test(
       app.event(pressable.id, 'onPress')
       await new Promise((r) => setTimeout(r, 50))
       assert.ok(allTexts().includes('Count: 1'), `expected Count: 1 in ${JSON.stringify(allTexts())}`)
+
+      // Simulate `wx.reLaunch`: stop session 1 and start session 2 with the
+      // same cached `require(...)` modules; the entry must re-instantiate cleanly.
+      app.stop()
+      app = null
+      const sets2 = []
+      const page2 = {
+        setData(data) {
+          sets2.push(data)
+        },
+      }
+      app = await startProject(page2, host)
+      await new Promise((r) => setTimeout(r, 150))
+
+      assert.equal(errors.length, 0, `unexpected runtime errors after relaunch: ${errors.join('; ')}`)
+      assert.ok(app.tree.nodes.size > 1, `expected mounted UI tree after relaunch, got ${app.tree.nodes.size}`)
+      assert.ok(sets2.length > 0, 'expected setData commits after relaunch')
+      assert.ok(allTexts().includes('Count: 0'), `expected fresh Count: 0 after relaunch in ${JSON.stringify(allTexts())}`)
+      const pressable2 = [...app.tree.nodes.values()].find((n) => n.p)
+      assert.ok(pressable2, 'expected a pressable button after relaunch')
+      app.event(pressable2.id, 'onPress')
+      await new Promise((r) => setTimeout(r, 50))
+      assert.ok(allTexts().includes('Count: 1'), `expected Count: 1 after relaunch press in ${JSON.stringify(allTexts())}`)
     } finally {
       if (app) app.stop()
       for (const t of timers) clearTimeout(t)

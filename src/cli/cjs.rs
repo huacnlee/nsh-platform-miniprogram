@@ -344,7 +344,10 @@ fn transform_module_with(
         }
         let var = format!("__nsh_m{mod_counter}");
         mod_counter += 1;
-        requires.push(format!("const {var}=require({});", js_string(resolved)));
+        requires.push(format!(
+            "const {var}=__nsh_r(require({}));",
+            js_string(resolved)
+        ));
         mod_vars.insert(spec.to_owned(), var.clone());
         var
     };
@@ -361,7 +364,7 @@ fn transform_module_with(
                     .is_some_and(|specs| !specs.is_empty());
                 if !has_bindings {
                     if !mod_vars.contains_key(spec) {
-                        requires.push(format!("require({});", js_string(&resolved)));
+                        requires.push(format!("__nsh_r(require({}));", js_string(&resolved)));
                     }
                 } else {
                     let var = ensure_require(spec, &resolved, &mut requires, &mut mod_vars);
@@ -643,8 +646,12 @@ fn transform_module_with(
     }
     body.push_str(&code[cursor..]);
 
-    let mut out = String::with_capacity(body.len() + 512);
+    let mut out = String::with_capacity(body.len() + 640);
     out.push_str("\"use strict\";\n");
+    out.push_str(&format!(
+        "module.exports={{__nsh_mp_id:{},__nsh_mp_init:function(exports,__nsh_r){{\n",
+        js_string(name)
+    ));
     if has_exports {
         out.push_str("Object.defineProperty(exports,\"__esModule\",{value:true});\n");
     }
@@ -677,6 +684,7 @@ fn transform_module_with(
         out.push('\n');
     }
     out.push_str(body.trim_start());
+    out.push_str("\n}};\n");
 
     Ok(TransformedModule {
         code: out,
@@ -1151,7 +1159,7 @@ pub(crate) fn transform_bundle_dir(
 
     let mut i18n_json: Option<String> = None;
     let entry_tx = transform_module_with(
-        "bundle.js",
+        "pkg-app/bundle.js",
         &entry_src,
         |spec| resolve_for("pkg-app/bundle.js", spec),
         false,
@@ -1169,7 +1177,13 @@ pub(crate) fn transform_bundle_dir(
         } else {
             format!("pkg-chunks/{id}")
         };
-        let tx = transform_module_with(id, src, |spec| resolve_for(&pkg_path, spec), false, false)?;
+        let tx = transform_module_with(
+            &pkg_path,
+            src,
+            |spec| resolve_for(&pkg_path, spec),
+            false,
+            false,
+        )?;
         if i18n_json.is_none() && tx.extracted_i18n.is_some() {
             i18n_json = tx.extracted_i18n;
         }
@@ -1227,22 +1241,25 @@ export { count as total, liveVal as forwarded };
 export default function App() { return [h(), make(1)]; }
 "#;
         let out = transform_module("bundle.js", src, test_resolve("nsh/app-bundle.js")).unwrap();
-        // Built-in facades destructured at top without body bloat.
+        assert!(out.code.contains(
+            "module.exports={__nsh_mp_id:\"bundle.js\",__nsh_mp_init:function(exports,__nsh_r){"
+        ));
+        // Built-in facades destructured inside the session factory without body bloat.
         assert!(
             out.code
-                .contains("const __nsh_m0=require(\"./facades/nsh.js\");")
+                .contains("const __nsh_m0=__nsh_r(require(\"./facades/nsh.js\"));")
         );
         assert!(out.code.contains("const{signal:s,effect}=__nsh_m0;"));
         assert!(
             out.code
-                .contains("const __nsh_m1=require(\"./facades/nsh-rt.js\");")
+                .contains("const __nsh_m1=__nsh_r(require(\"./facades/nsh-rt.js\"));")
         );
         assert!(out.code.contains("const rt=__nsh_m1;"));
         assert!(out.code.contains("const count = s(0);"));
         // Relative chunk keeps live bindings with collision-safe `__nsh_*` identifiers.
         assert!(
             out.code
-                .contains("const __nsh_m2=require(\"./shared.js\");")
+                .contains("const __nsh_m2=__nsh_r(require(\"./shared.js\"));")
         );
         assert!(out.code.contains("liveVal:__nsh_m2.liveVal, h, _m0, _e"));
         assert!(
@@ -1380,22 +1397,31 @@ export default function Screen() { return [state(), helper(), tag]; }
         assert!(bundle.subpkg_chunks.contains_key("Screen.js"));
         assert!(bundle.subpkg_chunks.contains_key("lazy-dep.js"));
         assert!(bundle.alias_modules.contains_key("acme-icons.js"));
+        assert!(bundle.entry.contains(r#"__nsh_mp_id:"pkg-app/bundle.js""#));
         assert!(bundle.entry.contains("globalThis.__nsh_mp_entry=exports;"));
         assert!(
             bundle
                 .entry
-                .contains(r#"require("../nsh/chunks/shared.js")"#)
+                .contains(r#"__nsh_r(require("../nsh/chunks/shared.js"))"#)
         );
         assert!(
             bundle
                 .entry
-                .contains(r#"require("../nsh/aliases/acme-icons.js")"#)
+                .contains(r#"__nsh_r(require("../nsh/aliases/acme-icons.js"))"#)
         );
-        assert!(bundle.subpkg_chunks["Screen.js"].contains(r#"require("../nsh/entry-bridge.js")"#));
+        assert!(bundle.main_chunks["shared.js"].contains(r#"__nsh_mp_id:"nsh/chunks/shared.js""#));
         assert!(
-            bundle.subpkg_chunks["Screen.js"].contains(r#"require("../nsh/chunks/shared.js")"#)
+            bundle.subpkg_chunks["Screen.js"].contains(r#"__nsh_mp_id:"pkg-chunks/Screen.js""#)
         );
-        assert!(bundle.subpkg_chunks["Screen.js"].contains(r#"require("./lazy-dep.js")"#));
+        assert!(
+            bundle.subpkg_chunks["Screen.js"]
+                .contains(r#"__nsh_r(require("../nsh/entry-bridge.js"))"#)
+        );
+        assert!(
+            bundle.subpkg_chunks["Screen.js"]
+                .contains(r#"__nsh_r(require("../nsh/chunks/shared.js"))"#)
+        );
+        assert!(bundle.subpkg_chunks["Screen.js"].contains(r#"__nsh_r(require("./lazy-dep.js"))"#));
         fs::remove_dir_all(&dir).unwrap();
     }
 
