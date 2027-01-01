@@ -14,8 +14,7 @@
 //!   conservatively falls back to the full `nsh_base::registry()`.
 //! - Optional heavy enhancements (`highlight` syntect, `math` RaTeX + KaTeX
 //!   fonts) remain off by default on Mini Program to protect WeChat's 2 MiB
-//!   subpackage cap, and can be opted into via `nsh.json` `"features"` or
-//!   `"miniprogram": { "features": [...] }`.
+//!   subpackage cap, and can be opted into via `nsh.json` `"features"`.
 
 use std::{
     collections::{BTreeSet, HashSet},

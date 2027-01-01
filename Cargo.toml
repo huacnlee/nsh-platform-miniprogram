@@ -26,7 +26,7 @@ default = []
 # `nsh/base` component parts selected from the compiled JS bundle.
 browser = ["nsh-engine/browser", "dep:nsh-base", "dep:rustc-hash", "dep:url"]
 # Optional heavy parts of `nsh/base`, enabled only when the app imports them
-# or requests them via `nsh.json` `"features"` / `"miniprogram.features"`.
+# or requests them via `nsh.json` `"features"`.
 editor = ["browser", "nsh-base/editor"]
 rich-editor = ["browser", "nsh-base/rich-editor"]
 plot = ["browser", "nsh-base/plot"]

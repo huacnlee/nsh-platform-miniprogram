@@ -41,17 +41,17 @@ nsh run --target miniprogram                        # 构建并在微信开发�
 {
   "miniprogram": {
     "appId": "wx1234567890abcdef",
-    "minBaseLib": "3.7.0",
-    "features": ["highlight", "math"]
+    "minBaseLib": "3.7.0"
   }
 }
 ```
 
 - `appId`：小程序 AppID（`--appid <id>` 可覆盖；默认 `touristappid`）。
 - `minBaseLib`：写入 `project.config.json` 的基础库版本（默认 `3.7.0`）。
-- `features`：可选，用于显式保留 TSX runner 中的 `nsh/base` 特性或分片（同样读取顶层 `"features"`）。为控制小程序 2 MiB 分包体积上限，`highlight` 和 `math` 默认关闭，按需开启。
 
 > 注：`nsh 0.12.0` 读取这些配置时会打印 ``unknown key `miniprogram`, ignored``；平台 CLI 仍会正常读取并生效。
+
+TSX runner 只保留应用导入的 `nsh/base` 部分。要额外保留其他部分，写在 `nsh.json` 顶层的 `"features"` 中，如 `"features": ["highlight", "math"]`。为控制小程序 2 MiB 分包体积上限，这两项只有写明才会开启。
 
 对于不支持 WebAssembly 的第三方原生 UI set nshm，可在 `nsh.json` 中通过 `"resolve": { "alias": { "my-native-ui": "./src/mp-shim.ts" } }` 映射到 TypeScript/JavaScript 实现。
 

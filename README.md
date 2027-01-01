@@ -44,17 +44,17 @@ Optional WeChat settings live under `"miniprogram"` in `nsh.json`:
 {
   "miniprogram": {
     "appId": "wx1234567890abcdef",
-    "minBaseLib": "3.7.0",
-    "features": ["highlight", "math"]
+    "minBaseLib": "3.7.0"
   }
 }
 ```
 
 - `appId`: Mini Program AppID (`--appid <id>` overrides it; default: `touristappid`).
 - `minBaseLib`: minimum WeChat base library written to `project.config.json` (default: `3.7.0`).
-- `features`: optional `nsh/base` features or parts to retain in TSX runners (also reads top-level `"features"`). Heavy enhancements such as `highlight` and `math` stay off by default on Mini Program to protect WeChat's 2 MiB subpackage limit.
 
 > Note: `nsh 0.12.0` prints ``unknown key `miniprogram`, ignored`` when reading these settings; the platform CLI still reads and applies them.
+
+A TSX runner keeps only the `nsh/base` parts the app imports. Name others to keep in the top-level `"features"` of `nsh.json`, e.g. `"features": ["highlight", "math"]`. These two stay off unless named, to protect WeChat's 2 MiB subpackage limit.
 
 For third-party native UI-set nshms that do not target WebAssembly, map them to a TypeScript/JavaScript implementation via `"resolve": { "alias": { "my-native-ui": "./src/mp-shim.ts" } }` in `nsh.json`.
 

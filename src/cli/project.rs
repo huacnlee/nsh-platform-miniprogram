@@ -232,8 +232,8 @@ pub(crate) struct AppConfig {
     pub(crate) min_base_lib: String,
     /// `resolve.alias` entries declared in `nsh.json`.
     pub(crate) resolve_aliases: BTreeMap<String, String>,
-    /// Explicit feature/part names retained via `nsh.json` `"features"` and/or
-    /// `"miniprogram.features"` (e.g. `"highlight"`, `"math"`, `"base-full"`).
+    /// Explicit feature/part names retained via `nsh.json` `"features"`
+    /// (e.g. `"highlight"`, `"math"`, `"base-full"`).
     pub(crate) features: Vec<String>,
     /// Serialized capabilities JSON if declared in `nsh.json`.
     pub(crate) capabilities_json: Option<String>,
@@ -264,12 +264,10 @@ impl AppConfig {
             })
             .unwrap_or_default();
         let mut features = Vec::new();
-        for list in [json.get("features"), mp.get("features")] {
-            if let Some(arr) = list.and_then(|v| v.as_array()) {
-                for item in arr.iter().filter_map(|v| v.as_str()) {
-                    if !features.iter().any(|existing| existing == item) {
-                        features.push(item.to_owned());
-                    }
+        if let Some(list) = json.get("features").and_then(|v| v.as_array()) {
+            for item in list.iter().filter_map(|v| v.as_str()) {
+                if !features.iter().any(|existing| existing == item) {
+                    features.push(item.to_owned());
                 }
             }
         }
@@ -852,6 +850,21 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn features_come_from_the_top_level_list_only() {
+        let dir = std::env::temp_dir().join(format!("nsh-mp-features-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("nsh.json"),
+            r#"{ "features": ["math", "plot", "math"], "miniprogram": { "features": ["term"] } }"#,
+        )
+        .unwrap();
+        let config = AppConfig::read(&dir).unwrap();
+        assert_eq!(config.features, ["math", "plot"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn writes_rust_and_tsx_projects_and_enforces_size_budget() {
