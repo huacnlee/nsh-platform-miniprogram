@@ -128,3 +128,56 @@ test('video props are stored on video nodes', () => {
   assert.equal(patch['root.c'][0].k, 'video')
   assert.equal(patch['root.c'][0].vd.src, 'https://example.com/v.mp4')
 })
+
+test('style op carries optional border overlay at index 4 without touching plain views', () => {
+  const tree = new Tree()
+  tree.apply([
+    ['c', 2, 'view'],
+    ['i', ROOT_ID, 2, null],
+  ])
+  // Borderless 3-element s op emits no bd patch key and leaves node.bd unset.
+  assert.deepEqual(tree.apply([['s', 2, 'opacity:0.5;']]), {
+    'root.c[0].s': 'opacity:0.5;',
+  })
+  assert.equal(tree.nodes.get(2).bd, undefined)
+
+  // 5-element s op sets node.s and node.bd (slot 3 reserved as null).
+  const border = 'border-top:1px solid rgb(17,34,51);border-left:1px solid rgb(17,34,51);'
+  assert.deepEqual(tree.apply([['s', 2, 'border-radius:8px;', null, border]]), {
+    'root.c[0].s': 'border-radius:8px;',
+    'root.c[0].bd': border,
+  })
+  assert.equal(tree.nodes.get(2).bd, border)
+
+  // Unchanged border value emits no redundant bd patch key.
+  assert.deepEqual(tree.apply([['s', 2, 'border-radius:12px;', null, border]]), {
+    'root.c[0].s': 'border-radius:12px;',
+  })
+
+  // Subsequent 3-element s op clears node.bd to null atomically.
+  assert.deepEqual(tree.apply([['s', 2, 'border-radius:12px;']]), {
+    'root.c[0].s': 'border-radius:12px;',
+    'root.c[0].bd': null,
+  })
+  assert.equal(tree.nodes.get(2).bd, null)
+
+  // Subsequent borderless s op emits no redundant bd patch key.
+  assert.deepEqual(tree.apply([['s', 2, '']]), {
+    'root.c[0].s': '',
+  })
+
+  // 4-element s op (tint slot present, border omitted) clears an existing border.
+  tree.apply([['s', 2, '', null, border]])
+  assert.deepEqual(tree.apply([['s', 2, '', 'rgb(255,0,0)']]), {
+    'root.c[0].s': '',
+    'root.c[0].bd': null,
+  })
+  assert.equal(tree.nodes.get(2).bd, null)
+
+  // Detached nodes retain border updates until re-attached.
+  tree.apply([['r', 2]])
+  assert.deepEqual(tree.apply([['s', 2, 'border-radius:4px;', null, border]]), {})
+  const reattached = tree.apply([['i', ROOT_ID, 2, null]])
+  assert.equal(reattached['root.c'][0].s, 'border-radius:4px;')
+  assert.equal(reattached['root.c'][0].bd, border)
+})

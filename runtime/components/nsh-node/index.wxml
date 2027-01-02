@@ -2,25 +2,30 @@
      children follow in drawing order. Handlers are bound only where the
      node takes the event, so a tap reaches the innermost view that takes
      presses; the events bubble to the page by themselves (`composed`). -->
-<scroll-view
+<view
   wx:if="{{node.k === 'scroll'}}"
   class="n"
   style="left:{{page ? 0 : node.f[0]}}px;top:{{page ? 0 : node.f[1]}}px;width:{{node.f[2]}}px;height:{{node.f[3]}}px;{{node.s}}{{node.a || ''}}"
-  scroll-x="{{node.h}}"
-  scroll-y="{{!node.h}}"
-  scroll-top="{{node.so ? node.so[1] : ''}}"
-  scroll-left="{{node.so ? node.so[0] : ''}}"
-  scroll-with-animation="{{node.so ? node.so[2] : false}}"
-  bindscroll="onScroll"
 >
-  <view class="content" style="width:{{node.cs ? node.cs[0] : node.f[2]}}px;height:{{node.cs ? node.cs[1] : node.f[3]}}px">
-    <nsh-node wx:for="{{node.c}}" wx:key="id" node="{{item}}" />
-  </view>
-</scroll-view>
+  <scroll-view
+    class="sv"
+    scroll-x="{{node.h}}"
+    scroll-y="{{!node.h}}"
+    scroll-top="{{node.so ? node.so[1] : ''}}"
+    scroll-left="{{node.so ? node.so[0] : ''}}"
+    scroll-with-animation="{{node.so ? node.so[2] : false}}"
+    bindscroll="onScroll"
+  >
+    <view class="content" style="width:{{node.cs ? node.cs[0] : node.f[2]}}px;height:{{node.cs ? node.cs[1] : node.f[3]}}px">
+      <nsh-node wx:for="{{node.c}}" wx:key="id" node="{{item}}" />
+    </view>
+  </scroll-view>
+  <view wx:if="{{node.bd}}" class="bd" style="{{node.bd}}" />
+</view>
 <image
   wx:elif="{{node.k === 'image'}}"
   class="n"
-  style="left:{{page ? 0 : node.f[0]}}px;top:{{page ? 0 : node.f[1]}}px;width:{{node.f[2]}}px;height:{{node.f[3]}}px;{{node.s}}{{node.a || ''}}"
+  style="left:{{page ? 0 : node.f[0]}}px;top:{{page ? 0 : node.f[1]}}px;width:{{node.f[2]}}px;height:{{node.f[3]}}px;{{node.s}}{{node.bd || ''}}{{node.a || ''}}"
   src="{{node.im ? node.im.src : ''}}"
   mode="{{node.im ? node.im.mode : 'aspectFill'}}"
   catchtap="{{node.p ? 'onTap' : ''}}"
@@ -29,7 +34,7 @@
   wx:elif="{{node.k === 'video'}}"
   id="nsh-v-{{node.id}}"
   class="n"
-  style="left:{{page ? 0 : node.f[0]}}px;top:{{page ? 0 : node.f[1]}}px;width:{{node.f[2]}}px;height:{{node.f[3]}}px;{{node.s}}{{node.a || ''}}"
+  style="left:{{page ? 0 : node.f[0]}}px;top:{{page ? 0 : node.f[1]}}px;width:{{node.f[2]}}px;height:{{node.f[3]}}px;{{node.s}}{{node.bd || ''}}{{node.a || ''}}"
   src="{{node.vd ? node.vd.src : ''}}"
   poster="{{node.vd ? node.vd.poster : ''}}"
   autoplay="{{node.vd ? node.vd.autoplay : false}}"
@@ -90,6 +95,7 @@
     />
   </block>
   <nsh-node wx:for="{{node.c}}" wx:key="id" node="{{item}}" />
+  <view wx:if="{{node.bd}}" class="bd" style="{{node.bd}}" />
 </view>
 <view
   wx:else
@@ -115,4 +121,5 @@
     style="left:{{node.t.x + run[1]}}px;top:{{node.t.y + run[2]}}px;line-height:{{run[3]}}px;{{node.t.styles[run[4]]}}"
   >{{run[0]}}</text>
   <nsh-node wx:for="{{node.c}}" wx:key="id" node="{{item}}" />
+  <view wx:if="{{node.bd}}" class="bd" style="{{node.bd}}" />
 </view>
