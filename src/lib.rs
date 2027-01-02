@@ -587,4 +587,63 @@ mod tests {
         assert_eq!(android.locale.as_str(), "zh-CN");
         assert_eq!(android.lifecycle, Lifecycle::Background);
     }
+
+    #[test]
+    fn image_tint_color_emits_and_updates_via_runtime() {
+        #[component]
+        fn TintedIcon() -> impl IntoElement {
+            let active = signal(true);
+            view().on_press(move || active.update(|v| *v = !*v)).child(
+                image("asset:/icon.svg").tint_color(move || {
+                    if active.get() {
+                        rgb(0xf8fbf9)
+                    } else {
+                        rgba(0x11223380)
+                    }
+                }),
+            )
+        }
+
+        let mut runtime = Runtime::start(
+            Root::of::<TintedIcon>(),
+            Vec::new(),
+            Device::default(),
+            ApproxMeasure,
+        )
+        .unwrap();
+        let first = runtime.pump();
+        let ops: Vec<Value> = first
+            .batches
+            .iter()
+            .flat_map(|b| b.as_array().unwrap().clone())
+            .collect();
+        let button = ops
+            .iter()
+            .find(|op| op[0] == "e" && op[2].as_u64().unwrap() & 1 == 1)
+            .map(|op| op[1].as_u64().unwrap() as u32)
+            .expect("a pressable container");
+        let img = ops
+            .iter()
+            .find(|op| op[0] == "c" && op[2] == "image")
+            .map(|op| op[1].as_u64().unwrap() as u32)
+            .expect("an image view");
+        assert!(
+            ops.iter()
+                .any(|op| op[0] == "s" && op[1] == img && op[3] == "rgb(248,251,249)"),
+            "expected initial tint_color on image style op in {ops:?}"
+        );
+
+        let updated = runtime.event(button, "onPress");
+        let next_ops: Vec<Value> = updated
+            .batches
+            .iter()
+            .flat_map(|b| b.as_array().unwrap().clone())
+            .collect();
+        assert!(
+            next_ops
+                .iter()
+                .any(|op| op[0] == "s" && op[1] == img && op[3] == "rgba(17,34,51,0.5)"),
+            "expected updated translucent tint_color on image style op in {next_ops:?}"
+        );
+    }
 }

@@ -10,7 +10,7 @@
 //! | `r` | id | detach a view, keeping it |
 //! | `d` | id | destroy a view |
 //! | `f` | id, x, y, width, height | the frame, in the parent (px) |
-//! | `s` | id, css | the view's decoration as inline CSS |
+//! | `s` | id, css[, tint] | the view's decoration as inline CSS, plus optional image tint color |
 //! | `t` | id, text | the lines of a text: `{ font, color, lineHeight, x, y, lines: [[text, x, y]] }` |
 //! | `e` | id, events | the events it reports ([`events`]: bits) |
 //! | `sc` | id, horizontal | a scroll view's axis |
@@ -67,7 +67,13 @@ pub fn item(item: &MountItem) -> Option<Value> {
             round(frame.size.width.0),
             round(frame.size.height.0)
         ]),
-        MountItem::ViewStyle { id, style } => json!(["s", id, css(style)]),
+        MountItem::ViewStyle { id, style } => {
+            let mut op = vec![Value::from("s"), Value::from(*id), Value::from(css(style))];
+            if let Some(tint) = style.tint_color {
+                op.push(Value::from(color(tint)));
+            }
+            Value::Array(op)
+        }
         MountItem::Text {
             id,
             layout,
@@ -419,5 +425,51 @@ mod tests {
         assert_eq!(op[2]["muted"], true);
         assert_eq!(op[2]["rate"], 1.5);
         assert!(op[2].get("volume").is_none());
+    }
+
+    #[test]
+    fn view_style_encodes_optional_tint_color() {
+        let untinted = ViewStyle {
+            background_color: Color(0x1122_33ff),
+            ..ViewStyle::default()
+        };
+        assert_eq!(
+            item(&MountItem::ViewStyle {
+                id: 5,
+                style: Box::new(untinted),
+            }),
+            Some(json!(["s", 5, "background-color:rgb(17,34,51);"]))
+        );
+
+        let tinted = ViewStyle {
+            background_color: Color(0x2466_48ff),
+            border_radius: Points(12.0),
+            tint_color: Some(Color(0xf8fb_f9ff)),
+            ..ViewStyle::default()
+        };
+        assert_eq!(
+            item(&MountItem::ViewStyle {
+                id: 6,
+                style: Box::new(tinted),
+            }),
+            Some(json!([
+                "s",
+                6,
+                "background-color:rgb(36,102,72);border-radius:12px;",
+                "rgb(248,251,249)"
+            ]))
+        );
+
+        let translucent = ViewStyle {
+            tint_color: Some(Color(0x1122_3380)),
+            ..ViewStyle::default()
+        };
+        assert_eq!(
+            item(&MountItem::ViewStyle {
+                id: 7,
+                style: Box::new(translucent),
+            }),
+            Some(json!(["s", 7, "", "rgba(17,34,51,0.5)"]))
+        );
     }
 }
