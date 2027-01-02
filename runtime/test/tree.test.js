@@ -118,6 +118,27 @@ test('scrolling to an offset set before still scrolls', () => {
   assert.equal(Math.round(tree.nodes.get(2).so[1]), 110)
 })
 
+test('resolveImage maps inline nsh-key image URIs on im ops', () => {
+  const inline = new Map([['data:image/svg+xml;nsh-key=abc', 'data:image/svg+xml;base64,PHN2Zy8+']])
+  const tree = new Tree((uri) => inline.get(uri) || uri)
+  tree.apply([
+    ['c', 2, 'image'],
+    ['i', ROOT_ID, 2, null],
+    ['im', 2, 'data:image/svg+xml;nsh-key=abc', 'aspectFit'],
+  ])
+  assert.deepEqual(tree.nodes.get(2).im, {
+    src: 'data:image/svg+xml;base64,PHN2Zy8+',
+    mode: 'aspectFit',
+  })
+  tree.apply([['im', 2, 'https://example.com/a.png', 'aspectFill']])
+  assert.deepEqual(tree.nodes.get(2).im, {
+    src: 'https://example.com/a.png',
+    mode: 'aspectFill',
+  })
+  tree.apply([['im', 2, null, 'aspectFill']])
+  assert.equal(tree.nodes.get(2).im, null)
+})
+
 test('video props are stored on video nodes', () => {
   const tree = new Tree()
   const patch = tree.apply([

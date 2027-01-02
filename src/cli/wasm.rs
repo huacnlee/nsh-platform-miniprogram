@@ -16,6 +16,9 @@ pub(crate) const PROVIDED: &[(&str, &str)] = &[
     ("nsh_mp", "report_error"),
     ("nsh_mp", "measure_text"),
     ("nsh_mp", "log"),
+    ("nsh_mp", "image_uri"),
+    ("nsh_mp", "image_mount"),
+    ("nsh_mp", "release_image"),
     // Host-JS bridge & WeChat capability imports (`feature = "browser"`).
     ("nsh_mp", "request_pump"),
     ("nsh_mp", "storage_load"),

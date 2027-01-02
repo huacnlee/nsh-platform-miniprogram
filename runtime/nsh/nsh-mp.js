@@ -19,6 +19,53 @@ const WASM_PATH = '/nsh/app.wasm.br'
 const OS_CODES = { ios: 0, android: 1, macos: 2, windows: 3, linux: 4 }
 const LIFECYCLE_CODES = { active: 0, inactive: 1, background: 2 }
 
+/**
+ * Tracks resolved `<image src>` entries for live NSH inline images and cleans
+ * up any host-mounted resources (buffer URLs or temp files) on release or stop.
+ */
+function createInlineImageStore(host) {
+  const entries = new Map()
+  return {
+    setUri(uri, src) {
+      if (!uri || !src || entries.has(uri)) return
+      entries.set(uri, { src, mounted: null })
+    },
+    mount(uri, ext, bytes) {
+      if (!uri || !bytes) return false
+      if (entries.has(uri)) return true
+      if (!host || typeof host.mountInlineImage !== 'function') return false
+      try {
+        const mounted = host.mountInlineImage(ext || 'bin', toUint8Array(bytes))
+        if (!mounted || !mounted.src) return false
+        entries.set(uri, { src: mounted.src, mounted })
+        return true
+      } catch {
+        return false
+      }
+    },
+    resolve(uri) {
+      const entry = entries.get(uri)
+      return entry ? entry.src : uri
+    },
+    release(uri) {
+      const entry = entries.get(uri)
+      if (!entry) return
+      entries.delete(uri)
+      if (entry.mounted && host && typeof host.unmountInlineImage === 'function') {
+        try {
+          host.unmountInlineImage(entry.mounted)
+        } catch {}
+      }
+    },
+    clear() {
+      for (const uri of [...entries.keys()]) this.release(uri)
+    },
+    get size() {
+      return entries.size
+    },
+  }
+}
+
 /** Maps `wx.getDeviceInfo()` platform/system into NSH's OS name. */
 function osOf(platform = '', system = '') {
   const name = platform === 'devtools' ? system.split(' ')[0].toLowerCase() : platform
@@ -129,6 +176,9 @@ function wxHost() {
   const started = Date.now()
   let lastClipboard = null
   const audioPlayers = new Map()
+  let inlineDirReady = false
+  let inlineSeq = 0
+  const inlinePrefix = `${started.toString(36)}-${Math.floor(Math.random() * 0xffff).toString(36)}`
 
   return {
     instantiate: (path, imports) => WXWebAssembly.instantiate(path, imports),
@@ -279,6 +329,57 @@ function wxHost() {
     navigateTo: (url) => new Promise((resolve) => wx.navigateTo({ url, complete: resolve })),
     navigateBack: (delta) => new Promise((resolve) => wx.navigateBack({ delta, complete: resolve })),
     setTitle: (title) => wx.setNavigationBarTitle({ title }),
+    mountInlineImage(ext, bytes) {
+      const suffix = String(ext || 'bin').toLowerCase()
+      const ab =
+        bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+          ? bytes.buffer
+          : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+      // `wx.createBufferURL` keeps raster payloads purely in memory with zero
+      // disk I/O, but carries no MIME type or extension so WeChat `<image>`
+      // cannot render SVGs from it; SVGs and fallback runtimes use temp files.
+      if (suffix !== 'svg' && typeof wx.createBufferURL === 'function') {
+        try {
+          const url = wx.createBufferURL(ab)
+          if (url) return { src: url, kind: 'buffer' }
+        } catch {}
+      }
+      const base = wx.env && wx.env.USER_DATA_PATH
+      const fs = wx.getFileSystemManager ? wx.getFileSystemManager() : null
+      if (!base || !fs || typeof fs.writeFileSync !== 'function') return null
+      const dir = `${base}/nsh-img`
+      if (!inlineDirReady) {
+        // WeChat can end the process without a stop, and keeps these files:
+        // clear what an earlier launch left behind.
+        try {
+          fs.rmdirSync(dir, true)
+        } catch {}
+        try {
+          fs.mkdirSync(dir, true)
+        } catch {}
+        inlineDirReady = true
+      }
+      const filePath = `${dir}/${inlinePrefix}-${++inlineSeq}.${suffix}`
+      fs.writeFileSync(filePath, ab)
+      return { src: filePath, kind: 'file' }
+    },
+    unmountInlineImage(entry) {
+      if (!entry || !entry.src) return
+      if (entry.kind === 'buffer') {
+        if (typeof wx.revokeBufferURL === 'function') {
+          try {
+            wx.revokeBufferURL(entry.src)
+          } catch {}
+        }
+        return
+      }
+      const fs = wx.getFileSystemManager ? wx.getFileSystemManager() : null
+      if (fs && typeof fs.unlinkSync === 'function') {
+        try {
+          fs.unlinkSync(entry.src)
+        } catch {}
+      }
+    },
     offscreenCanvas: (() => {
       let offscreen = null
       return () =>
@@ -299,7 +400,8 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
   const isTsx = mode.mode === 'tsx'
   const wasmPath = path || mode.wasmPath || WASM_PATH
 
-  const tree = new Tree()
+  const inlineImages = createInlineImageStore(host)
+  const tree = new Tree((uri) => inlineImages.resolve(uri))
   let rawExports = null
   let exports = null
   let browserHost = null
@@ -446,6 +548,19 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
       report_error: (ptr, len) => host.error(read(ptr, len)),
       measure_text: (fp, fl, tp, tl) => host.measure(read(fp, fl), read(tp, tl)),
       log: (level, ptr, len) => host.log(level, read(ptr, len)),
+      image_uri(up, ul, sp, sl) {
+        inlineImages.setUri(read(up, ul), read(sp, sl))
+      },
+      image_mount(up, ul, ep, el, dp, dl) {
+        const uri = read(up, ul)
+        const ext = read(ep, el)
+        const start = dp >>> 0
+        const bytes = new Uint8Array(rawExports.memory.buffer.slice(start, start + (dl >>> 0)))
+        return inlineImages.mount(uri, ext, bytes) ? 1 : 0
+      },
+      release_image(up, ul) {
+        inlineImages.release(read(up, ul))
+      },
       request_pump: () => requestPump(),
       storage_load(ptr, len) {
         try {
@@ -701,6 +816,7 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
       if (frameTimer != null) host.clearTimeout(frameTimer)
       if (browserSession) browserSession.stop()
       else if (exports && exports.nsh_mp_stop) exports.nsh_mp_stop()
+      inlineImages.clear()
       unbindWasmUrlParser(rawExports)
       if (current === app) current = null
     },
@@ -712,4 +828,14 @@ async function start(page, host = wxHost(), path = null, modeConfig = null) {
 let current = null
 const running = () => current
 
-module.exports = { start, running, osOf, safeAreaOf, encodePickedFiles, wxHost, utf8Decode, utf8Encode }
+module.exports = {
+  start,
+  running,
+  osOf,
+  safeAreaOf,
+  encodePickedFiles,
+  createInlineImageStore,
+  wxHost,
+  utf8Decode,
+  utf8Encode,
+}

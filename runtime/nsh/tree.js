@@ -31,7 +31,8 @@ function node(id, kind) {
 }
 
 class Tree {
-  constructor() {
+  constructor(resolveImage = null) {
+    this.resolveImage = resolveImage
     this.root = node(ROOT_ID, 'view')
     this.nodes = new Map([[ROOT_ID, this.root]])
     // Kept apart from the nodes, which `setData` copies whole.
@@ -243,9 +244,12 @@ class Tree {
           }
           break
         }
-        case 'im':
-          this.set(id, 'im', op[2] == null ? null : { src: op[2], mode: op[3] }, touch)
+        case 'im': {
+          const raw = op[2]
+          const src = raw == null ? null : this.resolveImage ? this.resolveImage(raw) : raw
+          this.set(id, 'im', src == null ? null : { src, mode: op[3] }, touch)
           break
+        }
         default:
           break
       }

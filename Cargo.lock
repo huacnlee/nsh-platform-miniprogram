@@ -1291,6 +1291,7 @@ name = "nsh-platform-miniprogram"
 version = "0.12.0"
 dependencies = [
  "anyhow",
+ "base64",
  "brotli",
  "log",
  "nsh-base",

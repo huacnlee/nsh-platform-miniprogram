@@ -151,6 +151,76 @@ struct Outbox {
     errors: Vec<String>,
     /// The native animation graph, which the batches drive.
     anim: anim::Anim,
+    /// Live inline image payloads (`data:` URIs, `blob:` URLs, RGBA buffers).
+    inline_images: nsh_core::image::InlineImages,
+    /// Newly registered inline images to deliver before `batches`.
+    new_images: Vec<InlineImage>,
+}
+
+/// A newly referenced inline image payload (`data:`, `blob:`, or RGBA)
+/// to deliver to the host runtime before applying commit batches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineImage {
+    /// The engine's cache key (`data:<mime>;nsh-key=<digest>`).
+    pub uri: String,
+    /// The resolved MIME type (e.g. `image/svg+xml`, `image/png`).
+    pub mime: String,
+    /// Encoded image bytes (RGBA buffers are PNG-encoded lazily via
+    /// [`nsh_core::ImageData::bytes`]).
+    pub bytes: Vec<u8>,
+}
+
+impl InlineImage {
+    /// Encodes this payload as a `data:<mime>;base64,...` URI.
+    pub fn data_uri(&self) -> String {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&self.bytes);
+        format!("data:{};base64,{encoded}", self.mime)
+    }
+
+    /// File extension matching [`Self::mime`] for host temp-file offload.
+    pub fn extension(&self) -> &'static str {
+        if self.mime.eq_ignore_ascii_case("image/svg+xml") {
+            "svg"
+        } else {
+            nsh_core::picker::extension(&self.mime).unwrap_or("bin")
+        }
+    }
+}
+
+/// Resolves the MIME type of an inline image from `nsh-core`'s `data:<mime>;`
+/// key prefix, falling back to `nsh_core::svg::sniff` and
+/// `nsh_core::picker::sniff`.
+fn resolve_inline_mime(uri: &str, bytes: &[u8]) -> String {
+    if let Some(rest) = uri.strip_prefix("data:") {
+        let end = rest.find([';', ',']).unwrap_or(rest.len());
+        let mime = rest[..end].trim();
+        if mime.contains('/') {
+            return mime.to_ascii_lowercase();
+        }
+    }
+    if nsh_core::svg::sniff(bytes) {
+        return "image/svg+xml".to_owned();
+    }
+    nsh_core::picker::sniff(bytes)
+        .unwrap_or("application/octet-stream")
+        .to_owned()
+}
+
+/// Registers an inline [`nsh_core::ImageSource`] payload once while referenced.
+fn register_image(outbox: &mut Outbox, source: &nsh_core::ImageSource) {
+    let Some(data) = &source.data else { return };
+    if !outbox.inline_images.register(source) {
+        return;
+    }
+    // `ImageData::bytes()` lazily PNG-encodes RGBA pixel buffers.
+    let bytes = data.bytes().to_vec();
+    let mime = resolve_inline_mime(&source.uri, &bytes);
+    outbox.new_images.push(InlineImage {
+        uri: source.uri.to_string(),
+        mime,
+        bytes,
+    });
 }
 
 /// The engine's [`MountSink`]: encodes each commit into the outbox.
@@ -161,6 +231,13 @@ impl MountSink for Sink {
         let mut outbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
         for item in &batch.items {
             outbox.anim.apply(item);
+            if let nsh_core::MountItem::Image {
+                source: Some(source),
+                ..
+            } = item
+            {
+                register_image(&mut outbox, source);
+            }
             if encode::item(item).is_none() && !animation(item) {
                 skipped(item);
             }
@@ -227,6 +304,12 @@ pub struct Pumped {
     pub next: Option<f64>,
     /// Errors of the app to show.
     pub errors: Vec<String>,
+    /// Newly referenced inline image payloads to register before applying
+    /// [`Self::batches`].
+    pub inline_images: Vec<InlineImage>,
+    /// Inline image keys no longer referenced by the engine, to release after
+    /// applying [`Self::batches`].
+    pub released_images: Vec<String>,
 }
 
 /// One running app: the engine, its input and what it committed.
@@ -304,6 +387,12 @@ impl<M: Measure + 'static> Runtime<M> {
             self.control.animations_finished(finished);
         }
         let animating = outbox.anim.animating();
+        let released_images = outbox
+            .inline_images
+            .prune()
+            .into_iter()
+            .map(|uri| uri.to_string())
+            .collect();
         Pumped {
             batches: std::mem::take(&mut outbox.batches),
             frame: std::mem::take(&mut outbox.frame) || animating,
@@ -313,6 +402,8 @@ impl<M: Measure + 'static> Runtime<M> {
                     * 1000.0
             }),
             errors: std::mem::take(&mut outbox.errors),
+            inline_images: std::mem::take(&mut outbox.new_images),
+            released_images,
         }
     }
 
@@ -586,5 +677,118 @@ mod tests {
         assert_eq!(android.keyboard_height.0, 280.0);
         assert_eq!(android.locale.as_str(), "zh-CN");
         assert_eq!(android.lifecycle, Lifecycle::Background);
+    }
+
+    #[test]
+    fn inline_images_register_deduplicate_and_prune() {
+        const SVG_DATA_URI: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIvPg==";
+        const EXPECTED_SVG: &[u8] =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+
+        #[component]
+        fn InlineGallery() -> impl IntoElement {
+            let shown = signal(true);
+            view()
+                .on_press(move || shown.set(false))
+                .child(dynamic(move || {
+                    if shown.get() {
+                        view()
+                            .child(image(SVG_DATA_URI))
+                            .child(image(SVG_DATA_URI))
+                            .child(image(nsh_core::element::ImageSrc::rgba(
+                                1,
+                                1,
+                                vec![255, 0, 0, 255],
+                            )))
+                    } else {
+                        view()
+                    }
+                }))
+        }
+
+        let mut runtime = Runtime::start(
+            Root::of::<InlineGallery>(),
+            Vec::new(),
+            Device::default(),
+            ApproxMeasure,
+        )
+        .unwrap();
+        let first = runtime.pump();
+        assert_eq!(
+            first.inline_images.len(),
+            2,
+            "duplicate data URI must register once alongside RGBA image"
+        );
+        let svg_img = first
+            .inline_images
+            .iter()
+            .find(|img| img.mime == "image/svg+xml")
+            .expect("inline SVG image");
+        assert!(
+            svg_img.uri.starts_with("data:image/svg+xml;nsh-key="),
+            "unexpected inline key: {}",
+            svg_img.uri
+        );
+        assert_eq!(svg_img.extension(), "svg");
+        assert_eq!(svg_img.bytes.as_slice(), EXPECTED_SVG);
+        assert_eq!(svg_img.data_uri(), SVG_DATA_URI);
+
+        let rgba_img = first
+            .inline_images
+            .iter()
+            .find(|img| img.mime == "image/png")
+            .expect("inline RGBA PNG image");
+        assert!(
+            rgba_img.uri.starts_with("data:image/png;nsh-key="),
+            "unexpected RGBA key: {}",
+            rgba_img.uri
+        );
+        assert_eq!(rgba_img.extension(), "png");
+        assert!(rgba_img.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(rgba_img.data_uri().starts_with("data:image/png;base64,"));
+        assert!(first.released_images.is_empty());
+
+        let ops: Vec<Value> = first
+            .batches
+            .iter()
+            .flat_map(|b| b.as_array().unwrap().clone())
+            .collect();
+        let im_ops: Vec<&Value> = ops.iter().filter(|op| op[0] == "im").collect();
+        assert_eq!(im_ops.len(), 3);
+        assert_eq!(
+            im_ops
+                .iter()
+                .filter(|op| op[2].as_str() == Some(svg_img.uri.as_str()))
+                .count(),
+            2
+        );
+        assert_eq!(
+            im_ops
+                .iter()
+                .filter(|op| op[2].as_str() == Some(rgba_img.uri.as_str()))
+                .count(),
+            1
+        );
+
+        let button = ops
+            .iter()
+            .find(|op| op[0] == "e" && op[2].as_u64().unwrap() & 1 == 1)
+            .map(|op| op[1].as_u64().unwrap() as u32)
+            .expect("pressable root");
+        let after = runtime.event(button, "onPress");
+        assert!(after.inline_images.is_empty());
+        assert_eq!(after.released_images.len(), 2);
+        assert!(after.released_images.contains(&svg_img.uri));
+        assert!(after.released_images.contains(&rgba_img.uri));
+
+        // Sniff fallbacks when URI carries no MIME type.
+        assert_eq!(
+            resolve_inline_mime("data:;nsh-key=0", EXPECTED_SVG),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            resolve_inline_mime("data:;nsh-key=0", &rgba_img.bytes),
+            "image/png"
+        );
     }
 }

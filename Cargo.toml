@@ -43,6 +43,7 @@ name = "nsh-platform-miniprogram"
 path = "src/cli/main.rs"
 
 [dependencies]
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 nsh-base = { version = "0.12", default-features = false, optional = true }
 nsh-core = { version = "0.12", features = ["webview-no-downloads"] }
 nsh-engine = { version = "0.12", default-features = false }

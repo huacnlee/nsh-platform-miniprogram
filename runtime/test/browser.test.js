@@ -336,6 +336,9 @@ test('WASM-backed PolyfillURL passes WHATWG URL cases and syncs URLSearchParams'
       report_error() {},
       measure_text: () => 0,
       log() {},
+      image_uri() {},
+      image_mount: () => 0,
+      release_image() {},
       request_pump() {},
       storage_load: () => 0,
       storage_set: () => 0,
@@ -560,6 +563,18 @@ test(
   async () => {
     const wasmBytes = fs.readFileSync(wasmPath)
     const { host } = makeWasmHost(wasmBytes)
+    const mountedInline = []
+    const unmountedInline = []
+    const largePngBytes = Buffer.alloc(65 * 1024, 0xab)
+    largePngBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+    host.mountInlineImage = (ext, bytes) => {
+      const entry = { src: `wxfile://mounted-${mountedInline.length + 1}.${ext}`, ext, bytes }
+      mountedInline.push(entry)
+      return entry
+    }
+    host.unmountInlineImage = (entry) => {
+      unmountedInline.push(entry.src)
+    }
     const page = { setData() {} }
     const prevURL = globalThis.URL
     const prevUSP = globalThis.URLSearchParams
@@ -590,9 +605,24 @@ test(
             const root = rt.element('view')
             const allowed = rt.element('image')
             rt.prop(allowed, 'src', 'https://ok.example/public/ok.png')
+            const inlineSvg = rt.element('image')
+            const svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/>'
+            rt.prop(
+              inlineSvg,
+              'src',
+              `data:image/svg+xml;base64,${Buffer.from(svgMarkup, 'utf8').toString('base64')}`,
+            )
+            const largeInlinePng = rt.element('image')
+            rt.prop(
+              largeInlinePng,
+              'src',
+              `data:image/png;base64,${largePngBytes.toString('base64')}`,
+            )
             const escaped = rt.element('image')
             rt.prop(escaped, 'src', 'https://ok.example/public/%2e%2e/private/a.png')
             rt.append(root, allowed)
+            rt.append(root, inlineSvg)
+            rt.append(root, largeInlinePng)
             rt.append(root, escaped)
             return root
           })
@@ -608,6 +638,30 @@ test(
         imageSrcs.includes('https://ok.example/public/ok.png'),
         `expected allowed image in ${JSON.stringify(imageSrcs)}`,
       )
+      const inlineResolved = imageSrcs.find((src) => src.startsWith('data:image/svg+xml;base64,'))
+      assert.ok(
+        inlineResolved,
+        `expected resolved inline SVG data URI (not nsh-key), got ${JSON.stringify(imageSrcs)}`,
+      )
+      assert.equal(
+        imageSrcs.some((src) => src.includes('nsh-key=')),
+        false,
+        `raw nsh-key must not leak into <image src>, got ${JSON.stringify(imageSrcs)}`,
+      )
+      assert.equal(
+        Buffer.from(inlineResolved.slice('data:image/svg+xml;base64,'.length), 'base64').toString(
+          'utf8',
+        ),
+        '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/>',
+      )
+      assert.equal(mountedInline.length, 1, 'expected >64 KiB PNG to mount via image_mount')
+      assert.equal(mountedInline[0].ext, 'png')
+      assert.equal(mountedInline[0].bytes.byteLength, largePngBytes.byteLength)
+      assert.deepEqual(Buffer.from(mountedInline[0].bytes), largePngBytes)
+      assert.ok(
+        imageSrcs.includes('wxfile://mounted-1.png'),
+        `expected mounted large PNG src in ${JSON.stringify(imageSrcs)}`,
+      )
       assert.equal(
         imageSrcs.some((src) => src.includes('private') || src.includes('%2e%2e')),
         false,
@@ -618,6 +672,7 @@ test(
       globalThis.URL = prevURL
       globalThis.URLSearchParams = prevUSP
     }
+    assert.deepEqual(unmountedInline, ['wxfile://mounted-1.png'])
   },
 )
 

@@ -13,8 +13,9 @@
 //! `submit` per commit, `request_frame`, `schedule` (the next pump, in ms;
 //! -1 for none) and `report_error`.
 //!
-//! Imports, module `nsh_mp`: those, `measure_text`, `log`, plus host
-//! capability hooks under feature `browser`. NSH's core asks for three more,
+//! Imports, module `nsh_mp`: those, `measure_text`, `log`, `image_uri`,
+//! `image_mount`, `release_image`, plus host capability hooks under feature
+//! `browser`. NSH's core asks for three more,
 //! module `nsh`: `now_ms` (a monotonic clock in ms), `date_now_ms`
 //! (`Date.now()`), and `local_offset` (seconds east of UTC). Under feature
 //! `browser`, `nsh_browser.value` crosses the host-JS value channel.
@@ -42,6 +43,19 @@ unsafe extern "C" {
     fn js_measure_text(font: *const u8, font_len: usize, text: *const u8, text_len: usize) -> f64;
     #[link_name = "log"]
     fn js_log(level: u32, message: *const u8, len: usize);
+    #[link_name = "image_uri"]
+    fn js_image_uri(uri: *const u8, uri_len: usize, src: *const u8, src_len: usize);
+    #[link_name = "image_mount"]
+    fn js_image_mount(
+        uri: *const u8,
+        uri_len: usize,
+        ext: *const u8,
+        ext_len: usize,
+        data: *const u8,
+        data_len: usize,
+    ) -> u32;
+    #[link_name = "release_image"]
+    fn js_release_image(uri: *const u8, uri_len: usize);
 }
 
 #[cfg(feature = "browser")]
@@ -289,12 +303,46 @@ pub(crate) fn start_browser(
     Ok(())
 }
 
+/// Raw byte threshold below which inline images are encoded directly as
+/// `data:<mime>;base64,...` URIs; larger payloads try host-native mounting
+/// (`wx.createBufferURL` for raster images or `USER_DATA_PATH/nsh-img/` files)
+/// first so `setData` stays well under WeChat's 1 MB transfer cap, falling back
+/// to a `data:` URI when host mounting is unavailable.
+const INLINE_DATA_URI_LIMIT: usize = 64 * 1024;
+
 /// Hands what a pump made to JS.
 fn deliver(pumped: Pumped) {
+    // Register inline images before submitting batches that reference them.
+    for img in pumped.inline_images {
+        let mounted = img.bytes.len() > INLINE_DATA_URI_LIMIT && {
+            let ext = img.extension();
+            // SAFETY: live UTF-8 and byte slices JS copies during the call.
+            unsafe {
+                js_image_mount(
+                    img.uri.as_ptr(),
+                    img.uri.len(),
+                    ext.as_ptr(),
+                    ext.len(),
+                    img.bytes.as_ptr(),
+                    img.bytes.len(),
+                ) != 0
+            }
+        };
+        if !mounted {
+            let src = img.data_uri();
+            // SAFETY: live UTF-8 slices JS reads during the call.
+            unsafe { js_image_uri(img.uri.as_ptr(), img.uri.len(), src.as_ptr(), src.len()) };
+        }
+    }
     for batch in pumped.batches {
         let json = batch.to_string();
         // SAFETY: a live string JS only reads during the call.
         unsafe { js_submit(json.as_ptr(), json.len()) };
+    }
+    // Release pruned inline images after batches drop their last view reference.
+    for uri in pumped.released_images {
+        // SAFETY: live UTF-8 slice JS only reads during the call.
+        unsafe { js_release_image(uri.as_ptr(), uri.len()) };
     }
     for error in pumped.errors {
         report_error(&error);
